@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import logging
 from typing import Any
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import httpx
 
@@ -13,38 +14,52 @@ from app.config import settings
 logger = logging.getLogger("yunzhijia_bot")
 
 
+def compute_yunzhijia_sign(secret: str, payload: dict[str, Any]) -> str:
+    """Compute Base64(HMAC_SHA1(secret, comma-joined 7 fields)) matching Yunzhijia spec."""
+    parts = [
+        str(payload.get("robotId") or ""),
+        str(payload.get("robotName") or ""),
+        str(payload.get("operatorOpenid") or ""),
+        str(payload.get("operatorName") or ""),
+        str(payload.get("time") or ""),
+        str(payload.get("msgId") or ""),
+        str(payload.get("content") or ""),
+    ]
+    sig_str = ",".join(parts)
+    digest = hmac.new(secret.encode("utf-8"), sig_str.encode("utf-8"), hashlib.sha1).digest()
+    return base64.b64encode(digest).decode("utf-8")
+
+
 def verify_sign(
     *,
     sign_header: str,
     secret: str,
-    timestamp: int | str = "",
-    raw_body: bytes = b"",
+    payload: dict[str, Any] | None = None,
 ) -> bool:
-    """Verify Yunzhijia chatbot callback signature.
-
-    NOTE: Enable strict verification via YUNZHIJIA_VERIFY_SIGN=true after confirming
-    the exact concatenation rule in your Yunzhijia console.
-    """
     if not settings.verify_sign:
         return True
-    if not sign_header or not secret:
+    if not sign_header or not secret or not payload:
         return False
+    expected = compute_yunzhijia_sign(secret, payload)
+    return hmac.compare_digest(expected, sign_header.strip())
 
-    candidates = [
-        f"{timestamp}\n{secret}".encode("utf-8"),
-        f"{timestamp}{secret}".encode("utf-8"),
-        raw_body,
-    ]
-    for msg in candidates:
-        for algo in (hashlib.sha1, hashlib.sha256):
-            digest = base64.b64encode(hmac.new(secret.encode("utf-8"), msg, algo).digest()).decode("utf-8")
-            if hmac.compare_digest(digest, sign_header.strip()):
-                return True
-    return False
+
+def derive_websocket_url(webhook_url: str) -> str:
+    """Derive Yunzhijia WebSocket URL from webhook send URL (wss://<host>/xuntong/websocket?yzjtoken=...)."""
+    raw = (webhook_url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    qs = parse_qs(parsed.query)
+    tokens = qs.get("yzjtoken") or []
+    token = tokens[0].strip() if tokens else ""
+    if not token or not parsed.netloc:
+        return ""
+    scheme = "wss" if parsed.scheme.lower() == "https" else "ws"
+    return urlunparse((scheme, parsed.netloc, "/xuntong/websocket", "", urlencode({"yzjtoken": token}), ""))
 
 
 def build_sync_reply(text: str, *, success: bool = True) -> dict[str, Any]:
-    """Build synchronous JSON response for Yunzhijia chatbot callback."""
     return {
         "success": success,
         "type": 2,
@@ -53,10 +68,10 @@ def build_sync_reply(text: str, *, success: bool = True) -> dict[str, Any]:
 
 
 def push_webhook_message(text: str, *, webhook_url: str | None = None) -> bool:
-    """Send proactive text message to a Yunzhijia group custom robot webhook."""
+    """Send message to a Yunzhijia group robot webhook."""
     url = (webhook_url or settings.webhook_url).strip()
     if not url:
-        logger.warning("YUNZHIJIA_WEBHOOK_URL 未配置，跳过主动推送: %s", text[:80])
+        logger.warning("YUNZHIJIA_WEBHOOK_URL 未配置，跳过推送: %s", text[:80])
         return False
     payload = {"content": text}
     try:

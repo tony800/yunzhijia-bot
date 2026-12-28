@@ -171,6 +171,33 @@ def run_tests() -> None:
             kb_hits = kb_service.search_kb("抹零", top_k=3)
             assert len(mem_hits) > 0 and len(kb_hits) > 0
             print(f"[PASS] 8. 群记忆体({len(mem_hits)}条) + 知识库({len(kb_hits)}条)联合检索通过")
+
+            # 9. 云之家精确签名 + WebSocket URL 派生 + WS 帧解析验证
+            from app import ws_client, yunzhijia
+            sample_payload = {
+                "robotId": "test-robotId",
+                "robotName": "test-robotName",
+                "operatorOpenid": "test-userId",
+                "operatorName": "test-userName",
+                "time": 1599727083000,
+                "msgId": "test-msgId",
+                "content": "你好，你能做什么呢?",
+            }
+            sig = yunzhijia.compute_yunzhijia_sign("test-secret", sample_payload)
+            assert len(sig) == 28 and sig.endswith("=")
+            object.__setattr__(cfg.settings, "verify_sign", True)
+            assert yunzhijia.verify_sign(sign_header=sig, secret="test-secret", payload=sample_payload) is True
+            assert yunzhijia.verify_sign(sign_header="bad-sign", secret="test-secret", payload=sample_payload) is False
+            object.__setattr__(cfg.settings, "verify_sign", False)
+            ws_u = yunzhijia.derive_websocket_url("https://www.yunzhijia.com/gateway/robot/webhook/send?yzjtype=0&yzjtoken=tok123")
+            assert ws_u == "wss://www.yunzhijia.com/xuntong/websocket?yzjtoken=tok123", ws_u
+            biz, ack = ws_client.parse_ws_frame(
+                '{"type":"robotMessage","msg":{"type":2,"robotId":"r1","robotName":"bot","operatorOpenid":"u1","operatorName":"张三","time":1700000000000,"msgId":"m1","content":"需求统计"}}'
+            )
+            assert biz is not None and biz["content"] == "需求统计" and ack is None
+            _, ack2 = ws_client.parse_ws_frame('{"cmd":"directpush","needAck":true,"seq":42}')
+            assert ack2 == '{"cmd": "ack", "seq": 42}', ack2
+            print("[PASS] 9. 云之家 HMAC-SHA1 精确签名 + WebSocket 地址派生 + 帧解析通过")
         finally:
             object.__setattr__(cfg.settings, "bot_db_path", orig_db)
 

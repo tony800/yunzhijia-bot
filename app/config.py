@@ -25,6 +25,7 @@ class Settings:
     secret: str = os.getenv("YUNZHIJIA_SECRET", "test-secret").strip()
     verify_sign: bool = _as_bool(os.getenv("YUNZHIJIA_VERIFY_SIGN"), False)
     webhook_url: str = os.getenv("YUNZHIJIA_WEBHOOK_URL", "").strip()
+    ws_enabled: bool = _as_bool(os.getenv("YUNZHIJIA_WS_ENABLED"), True)
 
     llm_base_url: str = os.getenv("LLM_BASE_URL", "").strip().rstrip("/")
     llm_api_key: str = os.getenv("LLM_API_KEY", "").strip()

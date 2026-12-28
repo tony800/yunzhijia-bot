@@ -81,21 +81,16 @@ copy .env.example .env
 
 ---
 
-## 五、公网 HTTPS 接入与云之家配置
+## 五、云之家接入方式（推荐 WebSocket 长连接，无需公网地址）
 
-云之家「消息接收地址」要求填写公网可访问的 **`https://`** 地址，且要求 **3 秒内响应**：
+### 方式 1：WebSocket 长连接模式（推荐 · 内网直接可用）
+云之家「对话型」机器人创建页面中：
+1. **消息接收地址**：直接填 `1` 即可跳过公网地址校验；
+2. 复制页面下方的 **webhook地址**（形如 `https://www.yunzhijia.com/gateway/robot/webhook/send?yzjtype=0&yzjtoken=...`）填入 `.env` 的 `YUNZHIJIA_WEBHOOK_URL`，并保持 `YUNZHIJIA_WS_ENABLED=true`；
+3. 启动 [start.bat](start.bat) 后，机器人会自动连接 `wss://<host>/xuntong/websocket?yzjtoken=...` 接收消息，并通过 webhook 地址把回复推回群里。**无需公网域名、无需反向代理。**
 
-1. **反向代理配置**（以 Caddy 为例，自动申请并续期 HTTPS 证书）：
-   ```caddyfile
-   bot.your-company.com {
-       reverse_proxy 127.0.0.1:8765
-   }
-   ```
-   （若使用 Nginx / IIS / 企业网关，将 `https://<你的域名>/yunzhijia/callback` 转发至 `http://127.0.0.1:8765/yunzhijia/callback` 即可。）
-
-2. **云之家后台配置**：
-   - 将 `https://<你的域名>/yunzhijia/callback` 填入云之家群机器人的「消息接收地址」。
-   - 保存时云之家会自动发送 `robotId = "test-robotId"` 的探测请求，本服务会在 `< 50ms` 内返回菜单说明，确保通过 3 秒超时校验。
+### 方式 2：HTTPS 回调模式（备选）
+若使用企业网关反向代理，将 `https://<你的域名>/yunzhijia/callback` 转发至 `http://127.0.0.1:8765/yunzhijia/callback`（支持 3 秒内响应）。
 
 ---
 

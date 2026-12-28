@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException, Request
 
-from app import db, scheduler, secretary_agent
+from app import db, scheduler, secretary_agent, ws_client
 from app.commands import HELP_TEXT, try_handle_fast_command
 from app.config import settings
 from app.yunzhijia import build_sync_reply, push_webhook_message, verify_sign
@@ -20,7 +20,9 @@ logger = logging.getLogger("yunzhijia_bot")
 async def lifespan(_: FastAPI):
     db.init_db()
     scheduler.start_scheduler()
+    ws_client.start_ws_background()
     yield
+    ws_client.stop_ws_background()
     scheduler.stop_scheduler()
 
 
@@ -33,6 +35,8 @@ def health():
         "ok": True,
         "kb_db_exists": settings.kb_engine_db.is_file(),
         "webhook_configured": bool(settings.webhook_url),
+        "ws_enabled": settings.ws_enabled,
+        "ws_connected": ws_client.is_ws_connected(),
         "llm_configured": bool(settings.llm_api_key and settings.llm_base_url and settings.llm_model),
     }
 
@@ -63,7 +67,7 @@ async def yunzhijia_callback(
     robot_id = str(payload.get("robotId") or "")
     secret = "test-secret" if robot_id == "test-robotId" else settings.secret
 
-    if not verify_sign(sign_header=sign, secret=secret, timestamp=payload.get("time", ""), raw_body=raw_body):
+    if not verify_sign(sign_header=sign, secret=secret, payload=payload):
         raise HTTPException(status_code=403, detail="Invalid signature")
 
     if robot_id == "test-robotId":
