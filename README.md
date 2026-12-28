@@ -1,6 +1,6 @@
 # 云之家 AI 研发秘书（yunzhijia-bot）部署与交接手册
 
-基于 FastAPI + SQLite + APScheduler + OpenAI Tool Calling 的研发群 AI 秘书，支持知识库只读检索、公共任务跟踪（分秒级截止联动提醒）、智能备忘录、共享环境占用锁、会议室预订与群公告管理。
+基于 FastAPI + SQLite + APScheduler + OpenAI Tool Calling 的研发群 AI 秘书，支持知识库只读检索、公共任务跟踪（分秒级截止联动提醒）、智能备忘录、共享环境占用锁与群公告管理。
 
 ---
 
@@ -53,9 +53,6 @@ copy .env.example .env
 | `YUNZHIJIA_SECRET` | 是 | 云之家群机器人配置的 `secret`（测试探测固定用 `test-secret`） |
 | `YUNZHIJIA_VERIFY_SIGN` | 推荐 | 联调阶段可先设为 `false`，确认签名规则后改为 `true` |
 | `YUNZHIJIA_WEBHOOK_URL` | **强推荐** | 云之家群自定义机器人 Webhook 地址；用于**定时提醒、任务截止提醒、大模型异步回推** |
-| `YUNZHIJIA_EID` | 会议功能必填 | 云之家团队/企业 ID（`eid`） |
-| `YUNZHIJIA_MEETING_SECRET` | 会议功能必填 | 「管理中心 - 系统设置 - 系统集成 - 资源授权」中「时间助手管理」的资源授权码（`resGroupSecret`） |
-| `YUNZHIJIA_MEETING_BASE_URL` | 可选 | 云之家会议网关地址，默认 `https://www.yunzhijia.com` |
 | `LLM_BASE_URL` | 是 | 公司 OpenAI 兼容大模型接口地址（如 `https://xxx/v1`） |
 | `LLM_API_KEY` | 是 | 公司大模型 API Key |
 | `LLM_MODEL` | 是 | 模型名称 |
@@ -80,17 +77,14 @@ copy .env.example .env
 - 运行全量端到端自测（使用临时测试库，不污染正式数据）：
   ```powershell
   py scripts\test_local.py
-  py scripts\test_meeting.py
   py scripts\test_queries_and_no_emoji.py
+  py scripts\test_relay_and_edge_cases.py
   ```
 
-### 3. 群内常用查询与会议例句
-- 查备忘：`@需求助手 查一下我的备忘录` / `搜一下关于对账单的备忘录` / `今天有什么提醒`
-- 查待办：`@需求助手 我有哪些待办` / `已逾期的待办` / `把第1条待办标记完成`
+### 3. 群内常用查询例句
+- 查备忘：`@需求助手 查一下备忘录` / `搜一下关于对账单的备忘录` / `今天有什么提醒`
+- 查待办：`@需求助手 查一下待办` / `已逾期的待办` / `把第1条待办标记完成`
 - 查详情/翻页：`@需求助手 打开第2条` / `下一页` / `查看 MEMO-001`
-- 查会议室：`@需求助手 查一下带投影仪、能坐10人以上的会议室`
-- 约会议：`@需求助手 明天下午2点在301会议室开抹零评审，1小时，叫@张三，提前15分钟提醒`
-- 查/改/取消会议：`@需求助手 今天有什么会议` / `本周有什么会议` / `取消会议 <会议ID>`
 
 ---
 
@@ -127,7 +121,7 @@ copy .env.example .env
 | 查看服务健康状态 | `GET /health` |
 | 查看公共任务列表 | `GET /api/tasks` |
 | 查看备忘与定时提醒 | `GET /api/memos` |
-| 查看环境占用 / 会议室台账 | `GET /api/tracker` |
+| 查看环境占用台账 | `GET /api/tracker` |
 | 手动触发一次未完成任务提醒 | `POST /api/remind/trigger` |
 | 推送本地代码更新到 GitHub | `py scripts\github_api_push.py -m "更新说明"` |
 

@@ -10,16 +10,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import httpx
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app import db, meeting_service, secretary_agent
+from app import db, secretary_agent
 from app.main import app
-from app.yunzhijia_meeting import SHANGHAI_TZ, YunzhijiaMeetingClient
 
 
 def _post_cb(
@@ -81,8 +79,8 @@ def test_1_cross_entry_pending_isolation() -> None:
             object.__setattr__(cfg.settings, "bot_db_path", orig_db)
 
 
-def test_2_meeting_cross_user_openid_and_retry() -> None:
-    """2) 会议跨人确认与打开详情使用原发起人 openid，删除失败保留 pending 可重试。"""
+def test_2_cross_user_task_relay_and_meeting_unsupported() -> None:
+    """2) 跨人查询/打开详情/删除待办，以及询问会议时明确回复不支持。"""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         test_db = Path(tmp) / "t2.db"
         db.init_db(test_db)
@@ -91,87 +89,29 @@ def test_2_meeting_cross_user_openid_and_retry() -> None:
         orig_db = cfg.settings.bot_db_path
         object.__setattr__(cfg.settings, "bot_db_path", test_db)
         try:
-            recorded_calls: list[tuple[str, dict]] = []
-            fail_delete = {"flag": True}
-            now_ms = int((datetime.now(SHANGHAI_TZ) + timedelta(hours=2)).timestamp() * 1000)
+            t = db.create_task(
+                kind="task",
+                title="张三的跨人接力待办",
+                creator_openid="oid_zs",
+                creator_name="张三",
+                assignee="张三",
+                group_id="grp-m",
+            )
+            client = TestClient(app)
+            # 张三查待办 -> 李四打开第1条 -> 李四删除第1条 -> 王五确认
+            _post_cb(client, msg_id="t_q1", content="查一下待办", openid="oid_zs", name="张三", robot_id="grp-m")
+            r_det = _post_cb(client, msg_id="t_d1", content="打开第1条", openid="oid_ls", name="李四", robot_id="grp-m")
+            assert t["code"] in r_det and "张三的跨人接力待办" in r_det, r_det
+            r_ask = _post_cb(client, msg_id="t_a1", content="删除第1条", openid="oid_ls", name="李四", robot_id="grp-m")
+            assert "请确认是否删除" in r_ask, r_ask
+            r_ok = _post_cb(client, msg_id="t_c1", content="确认", openid="oid_ww", name="王五", robot_id="grp-m")
+            assert "已删除待办" in r_ok and "操作者：王五" in r_ok and "原创建人：张三" in r_ok, r_ok
+            assert db.get_task_detail(t["code"])["status"] == "已删除"
 
-            def handler(request: httpx.Request) -> httpx.Response:
-                p = request.url.path
-                body = json.loads(request.content.decode("utf-8")) if request.content else {}
-                recorded_calls.append((p, body))
-                if p == "/gateway/oauth2/token/getAccessToken":
-                    return httpx.Response(200, json={"success": True, "errorCode": 0, "data": {"accessToken": "t1", "expireIn": 6400}})
-                if p == "/gateway/cloudwork/meeting/queryList":
-                    return httpx.Response(
-                        200,
-                        json={
-                            "success": True,
-                            "errorCode": 0,
-                            "data": {
-                                "totalCount": 1,
-                                "dataList": [
-                                    {
-                                        "id": "mtg_zs_1",
-                                        "title": "张三的架构会",
-                                        "startTime": now_ms,
-                                        "endTime": now_ms + 3600_000,
-                                        "meetingRoomName": "301室",
-                                        "openid": "oid_zs",
-                                        "attendees": ["oid_zs"],
-                                    }
-                                ],
-                            },
-                        },
-                    )
-                if p == "/gateway/cloudwork/meeting/queryDetail":
-                    return httpx.Response(
-                        200,
-                        json={
-                            "success": True,
-                            "errorCode": 0,
-                            "data": {
-                                "id": body["id"],
-                                "title": "张三的架构会",
-                                "startTime": now_ms,
-                                "endTime": now_ms + 3600_000,
-                                "meetingRoomName": "301室",
-                                "openid": body["openid"],
-                            },
-                        },
-                    )
-                if p == "/gateway/cloudwork/meeting/delete":
-                    if fail_delete["flag"]:
-                        return httpx.Response(200, json={"success": False, "error": "网络抖动", "errorCode": 50099})
-                    return httpx.Response(200, json={"success": True, "errorCode": 0, "data": None})
-                return httpx.Response(404, json={"success": False})
-
-            cli = YunzhijiaMeetingClient(eid="e1", secret="s1", base_url="https://mock.local", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
-            with patch("app.meeting_service.default_meeting_client", cli):
-                client = TestClient(app)
-                # 张三查会议列表 -> 李四打开第1条 -> 断言 detail openid 是 oid_zs
-                _post_cb(client, msg_id="m_q1", content="查一下我的会议", openid="oid_zs", name="张三", robot_id="grp-m")
-                r_det = _post_cb(client, msg_id="m_d1", content="打开第1条", openid="oid_ls", name="李四", robot_id="grp-m")
-                assert "mtg_zs_1" in r_det
-                detail_calls = [b for p, b in recorded_calls if p.endswith("/queryDetail")]
-                assert detail_calls and detail_calls[-1]["openid"] == "oid_zs", detail_calls
-
-                # 张三定位删除进入待确认 -> 李四确认（首次失败保留 pending -> 重试成功且 openid 为 oid_zs）
-                ask_del = meeting_service.handle_meeting_action(
-                    {"action": "delete_meeting", "title": "张三的架构会", "group_id": "grp-m"},
-                    operator_openid="oid_zs",
-                    operator_name="张三",
-                    client=cli,
-                    db_path=test_db,
-                )
-                assert "请确认" in ask_del
-                r_fail = _post_cb(client, msg_id="m_c1", content="确认", openid="oid_ls", name="李四", robot_id="grp-m")
-                assert "50099" in r_fail or "失败" in r_fail, r_fail
-                fail_delete["flag"] = False
-                r_ok = _post_cb(client, msg_id="m_c2", content="确认", openid="oid_ls", name="李四", robot_id="grp-m")
-                assert "mtg_zs_1" in r_ok and "已取消" in r_ok, r_ok
-                del_calls = [b for p, b in recorded_calls if p.endswith("/delete")]
-                assert del_calls and del_calls[-1]["openid"] == "oid_zs", del_calls
-            print("[PASS] 2. 会议跨人确认/详情使用原发起人 openid 且失败保留 pending")
+            # 询问会议相关问题时，明确回复不支持
+            r_mtg = _post_cb(client, msg_id="t_mtg1", content="明天下午3点帮我约个会议室", openid="oid_zs", name="张三", robot_id="grp-m")
+            assert "暂不支持会议" in r_mtg, r_mtg
+            print("[PASS] 2. 跨人待办接力与会议不支持明确回复通过")
         finally:
             object.__setattr__(cfg.settings, "bot_db_path", orig_db)
 
@@ -307,6 +247,6 @@ def test_4_ttl_isolation_variants_and_mentions() -> None:
 
 if __name__ == "__main__":
     test_1_cross_entry_pending_isolation()
-    test_2_meeting_cross_user_openid_and_retry()
+    test_2_cross_user_task_relay_and_meeting_unsupported()
     test_3_llm_multi_turn_and_concurrency()
     test_4_ttl_isolation_variants_and_mentions()

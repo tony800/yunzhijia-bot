@@ -88,7 +88,6 @@ def _handle_business_message(msg: dict[str, Any]) -> None:
     operator_openid = str(msg.get("operatorOpenid") or "")
     operator_name = str(msg.get("operatorName") or "")
 
-    db.upsert_user_oid(operator_openid, operator_name)
     db.append_chat_message(group_id=robot_id, sender_name=operator_name or operator_openid, content=content)
 
     fast_reply = try_handle_fast_command(

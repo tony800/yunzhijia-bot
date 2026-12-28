@@ -153,15 +153,15 @@ def run_tests() -> None:
             assert "已释放" in r_lock3.json()["content"]
             print("[PASS] 6. 共享环境占用锁与冲突拦截通过")
 
-            # 7. 云之家会议工具入口连通性与未配置提示校验
-            mtg_res = tools.execute_tool(
-                "manage_meeting_room",
-                {"action": "list_rooms"},
-                operator_openid="u1",
-                operator_name="张三",
-            )
-            assert ("YUNZHIJIA_EID" in mtg_res or "会议室" in mtg_res), mtg_res
-            print("[PASS] 7. 云之家会议工具入口校验通过")
+            # 7. 确认已移除 manage_meeting_room 工具，且会议请求明确回复不支持
+            tool_names = {t["function"]["name"] for t in tools.TOOL_SCHEMAS}
+            assert "manage_meeting_room" not in tool_names
+            mtg_reply = client.post(
+                "/yunzhijia/callback",
+                json={"type": 2, "robotId": "bot-1", "operatorOpenid": "u1", "operatorName": "张三", "time": 3, "msgId": "mtg_unsup", "content": "帮我订明天下午2点的301会议室"},
+            ).json()["content"]
+            assert "暂不支持会议" in mtg_reply, mtg_reply
+            print("[PASS] 7. 会议工具已移除且明确回复不支持会议功能")
 
             # 8. 群记忆体写入与检索 + 主知识库检索
             client.post(

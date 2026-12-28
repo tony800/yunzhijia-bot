@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 
-from app import db, kb_service, meeting_service, query_service
+from app import db, kb_service, query_service
 
 logger = logging.getLogger("yunzhijia_bot")
 
@@ -85,70 +85,6 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
-            "name": "manage_meeting_room",
-            "description": "云之家智能会议与会议室管理：查会议室(支持人数/地点/类型/设备/名称筛选)、找候选会议室、查会议室详情/类型、创建单个或批量会议(支持提醒与重复)、查我的会议、查会议详情、编辑或取消(删除)会议。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": [
-                            "list_rooms",
-                            "room_detail",
-                            "room_types",
-                            "find_available_rooms",
-                            "create_meeting",
-                            "create_batch_meetings",
-                            "list_meetings",
-                            "meeting_detail",
-                            "update_meeting",
-                            "delete_meeting",
-                            "check",
-                            "book",
-                            "cancel",
-                        ],
-                    },
-                    "meeting_id": {"type": "string", "description": "会议ID（查询详情/编辑/取消时使用）"},
-                    "meeting_room_id": {"type": "string", "description": "会议室ID"},
-                    "room_name": {"type": "string", "description": "会议室名称或关键词"},
-                    "title": {"type": "string", "description": "会议主题"},
-                    "new_title": {"type": "string", "description": "编辑后的新主题"},
-                    "content": {"type": "string", "description": "会议内容/议程"},
-                    "place": {"type": "string", "description": "会议地点"},
-                    "date": {"type": "string", "description": "日期，如 2026-12-30 / 今天 / 明天 / 本周"},
-                    "start_time": {"type": "string", "description": "开始时间，如 14:00 或 明天下午2点"},
-                    "end_time": {"type": "string", "description": "结束时间，如 15:30"},
-                    "duration": {"type": "string", "description": "会议时长，如 1小时 / 30分钟 / 1.5小时"},
-                    "attendees": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "参会人姓名或oid列表",
-                    },
-                    "min_seats": {"type": "integer", "description": "最少容纳人数筛选"},
-                    "type_name": {"type": "string", "description": "会议室类型名称筛选"},
-                    "equipment": {"type": "string", "description": "设备筛选：投影仪/电视机/视频会议/白板"},
-                    "only_enabled": {"type": "boolean", "description": "是否仅筛选启用会议室，默认true"},
-                    "is_remind": {"type": "integer", "description": "是否提前提醒：1提醒/0不提醒"},
-                    "remind_minutes": {"type": "integer", "description": "提前提醒分钟数"},
-                    "is_repeat": {"type": "integer", "description": "是否重复会议：1/0"},
-                    "repeat_type": {"type": "string", "description": "重复类型：1每天/2每周/3每月/4每年"},
-                    "repeat_end_time": {"type": "string", "description": "重复结束日期时间"},
-                    "confirmed": {"type": "boolean", "description": "用户已确认编辑或取消"},
-                    "meetings": {
-                        "type": "array",
-                        "items": {"type": "object"},
-                        "description": "批量创建时的会议列表",
-                    },
-                    "topic": {"type": "string", "description": "兼容字段，等同 title"},
-                    "code": {"type": "string", "description": "兼容字段，等同 meeting_id"},
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "manage_resource_lock",
             "description": "管理共享环境/测试机器占用锁（占用、释放、查询当前占用情况）。",
             "parameters": {
@@ -192,9 +128,6 @@ TOOL_SCHEMAS = [
         },
     },
 ]
-
-DEFAULT_ROOMS = ("301会议室", "302会议室", "303会议室")
-
 
 def execute_tool(
     name: str,
@@ -276,13 +209,6 @@ def execute_tool(
             date_from=str(args.get("date_from") or ""),
             date_to=str(args.get("date_to") or ""),
             page=int(args.get("page") or 1),
-        )
-
-    if name == "manage_meeting_room":
-        return meeting_service.handle_meeting_action(
-            {**args, "group_id": group_id},
-            operator_openid=operator_openid,
-            operator_name=operator_name,
         )
 
     if name == "manage_resource_lock":

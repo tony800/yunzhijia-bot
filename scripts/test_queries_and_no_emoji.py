@@ -4,20 +4,18 @@ import json
 import re
 import sys
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import httpx
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app import commands, db, meeting_service
+from app import commands, db
 from app.main import app
-from app.yunzhijia_meeting import YunzhijiaMeetingClient
 
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
@@ -170,40 +168,12 @@ def test_queries_edits_and_deletes() -> None:
             assert "已删除群共享记忆" in gm_del, gm_del
             print("[PASS] 4. 公告与群共享记忆的修改及确认删除通过")
 
-            # 4) 会议查询（维持不变）
-            now_ms = int((datetime.now(SHANGHAI_TZ) + timedelta(hours=1)).timestamp() * 1000)
-            mock_meetings = [
-                {
-                    "id": f"m_{i}",
-                    "title": f"周会讨论{i}",
-                    "content": f"议程内容{i}",
-                    "startTime": now_ms + i * 3600_000,
-                    "endTime": now_ms + (i + 1) * 3600_000,
-                    "meetingRoomName": "301室",
-                    "attendees": ["u_zs"],
-                    "status": 1,
-                }
-                for i in range(1, 7)
-            ]
-
-            def handler(request: httpx.Request) -> httpx.Response:
-                p = request.url.path
-                if p == "/gateway/oauth2/token/getAccessToken":
-                    return httpx.Response(200, json={"success": True, "errorCode": 0, "data": {"accessToken": "t1", "expireIn": 6400}})
-                if p in ("/gateway/cloudwork/meeting/queryByTime", "/gateway/cloudwork/meeting/queryList"):
-                    return httpx.Response(200, json={"success": True, "errorCode": 0, "data": {"totalCount": len(mock_meetings), "dataList": mock_meetings}})
-                return httpx.Response(404, json={"success": False, "error": "not found"})
-
-            m_cli = YunzhijiaMeetingClient(eid="e1", secret="s1", base_url="https://mock.local", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
-            m_page1 = meeting_service.handle_meeting_action(
-                {"action": "list_meetings", "date": "今天", "page": 1, "page_size": 5, "group_id": "grp-1"},
-                operator_openid="u_zs",
-                operator_name="张三",
-                client=m_cli,
-                db_path=test_db,
-            )
-            assert "共 6 场" in m_page1 and "1~5 条" in m_page1 and not EMOJI_RE.search(m_page1), m_page1
-            print("[PASS] 5. 会议查询回归通过")
+            # 4) 问会议/会议室明确回复不支持，不假装能约会议室
+            r_m1 = _post_cb(client, msg_id="m_unsup_1", content="今天有什么会议", openid="u_zs", name="张三", robot_id="grp-1")
+            r_m2 = _post_cb(client, msg_id="m_unsup_2", content="查一下带投影仪的会议室", openid="u_zs", name="张三", robot_id="grp-1")
+            assert "暂不支持会议" in r_m1 and "暂不支持会议" in r_m2, (r_m1, r_m2)
+            assert not EMOJI_RE.search(r_m1) and not EMOJI_RE.search(r_m2)
+            print("[PASS] 5. 会议请求明确回复不支持（无 emoji）")
 
             # 5) 群内跨人接力多轮对话 + 新任务不误触发旧确认
             relay_memo = db.create_memo(content="跨人接力测试备忘", creator_openid="u_zs", creator_name="张三", group_id="grp-relay")

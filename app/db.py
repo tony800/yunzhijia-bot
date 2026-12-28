@@ -132,13 +132,6 @@ def init_db(db_path: Path | None = None) -> None:
                 updated_at TEXT NOT NULL
             );
 
-            -- 群内通讯录（姓名 <-> openid/oid 映射，随发言自动沉淀）
-            CREATE TABLE IF NOT EXISTS user_directory (
-                openid TEXT PRIMARY KEY,
-                name TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL
-            );
-
             -- 最近一次查询结果的序号引用映射（支持“打开第2条”等）
             CREATE TABLE IF NOT EXISTS query_refs (
                 session_key TEXT PRIMARY KEY,
@@ -807,41 +800,6 @@ def append_session_turn(
             ]
         )
         save_session_messages(session_key, history, db_path=db_path)
-
-
-def upsert_user_oid(openid: str, name: str, db_path: Path | None = None) -> None:
-    oid = (openid or "").strip()
-    uname = (name or "").strip().lstrip("@")
-    if not oid or not uname:
-        return
-    with get_conn(db_path) as conn:
-        conn.execute(
-            """
-            INSERT INTO user_directory(openid, name, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(openid) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at
-            """,
-            (oid, uname, _now_str()),
-        )
-
-
-def find_users_by_name(name: str, db_path: Path | None = None) -> list[dict]:
-    """Find matching users by name (exact match first, then substring match)."""
-    target = (name or "").strip().lstrip("@")
-    if not target:
-        return []
-    with get_conn(db_path) as conn:
-        exact = conn.execute(
-            "SELECT openid, name FROM user_directory WHERE name = ? ORDER BY updated_at DESC",
-            (target,),
-        ).fetchall()
-        if exact:
-            return [dict(r) for r in exact]
-        fuzzy = conn.execute(
-            "SELECT openid, name FROM user_directory WHERE name LIKE ? ORDER BY updated_at DESC LIMIT 10",
-            (f"%{target}%",),
-        ).fetchall()
-        return [dict(r) for r in fuzzy]
 
 
 # --- 序号引用上下文 ---

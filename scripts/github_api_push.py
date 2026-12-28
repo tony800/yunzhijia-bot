@@ -96,10 +96,7 @@ def push_via_github_api(repo: str, token: str, root: Path, branch: str, message:
         head_sha = res["commit"]["sha"]
         print(f"[INIT] 已初始化空仓库分支 {branch}: {head_sha[:8]}")
 
-    # 2. 获取 base tree 并创建新 blobs -> tree -> commit -> 更新 ref（一次提交全量文件）
-    commit_obj = _gh_request("GET", f"{base}/git/commits/{head_sha}", token)
-    base_tree_sha = commit_obj["tree"]["sha"]
-
+    # 2. 创建全量 blobs -> tree（不传 base_tree，确保本地已删除的文件在远端同步移除） -> commit -> 更新 ref
     tree_entries = []
     for rel, raw in files:
         blob = _gh_request(
@@ -110,7 +107,7 @@ def push_via_github_api(repo: str, token: str, root: Path, branch: str, message:
         )
         tree_entries.append({"path": rel, "mode": "100644", "type": "blob", "sha": blob["sha"]})
 
-    new_tree = _gh_request("POST", f"{base}/git/trees", token, {"base_tree": base_tree_sha, "tree": tree_entries})
+    new_tree = _gh_request("POST", f"{base}/git/trees", token, {"tree": tree_entries})
     new_commit = _gh_request(
         "POST",
         f"{base}/git/commits",

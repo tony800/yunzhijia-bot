@@ -26,9 +26,6 @@ class Settings:
     verify_sign: bool = _as_bool(os.getenv("YUNZHIJIA_VERIFY_SIGN"), False)
     webhook_url: str = os.getenv("YUNZHIJIA_WEBHOOK_URL", "").strip()
     ws_enabled: bool = _as_bool(os.getenv("YUNZHIJIA_WS_ENABLED"), True)
-    eid: str = os.getenv("YUNZHIJIA_EID", "").strip()
-    meeting_secret: str = os.getenv("YUNZHIJIA_MEETING_SECRET", "").strip()
-    meeting_base_url: str = os.getenv("YUNZHIJIA_MEETING_BASE_URL", "https://www.yunzhijia.com").strip().rstrip("/")
 
     llm_base_url: str = os.getenv("LLM_BASE_URL", "").strip().rstrip("/")
     llm_api_key: str = os.getenv("LLM_API_KEY", "").strip()

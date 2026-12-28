@@ -81,8 +81,7 @@ async def yunzhijia_callback(
     operator_name = str(payload.get("operatorName") or "")
     robot_name = str(payload.get("robotName") or "")
 
-    # 静默旁听记录（用于群聊总结、会议纪要提取）及群成员姓名->oid 映射沉淀
-    db.upsert_user_oid(operator_openid, operator_name)
+    # 静默旁听记录（用于群聊总结、会议纪要提取）
     db.append_chat_message(group_id=robot_id, sender_name=operator_name or operator_openid, content=content)
 
     # L1 快通道（<50ms 同步返回）

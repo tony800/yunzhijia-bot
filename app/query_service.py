@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from app import db, meeting_service
+from app import db
 from app.nlp_time import format_repeat_rule, parse_chinese_schedule
 
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
@@ -427,22 +427,6 @@ def _execute_delete(
             f"已删除群共享记忆 #{code}：{old['title']}\n"
             f"操作者：{actor} | 原创建人：{old['creator_name'] or '-'}"
         ), True
-    if kind == "meeting":
-        reply = meeting_service.handle_meeting_action(
-            {
-                "action": "delete_meeting",
-                "meeting_id": code,
-                "confirmed": True,
-                "openid": owner_openid or operator_openid,
-                "owner_name": owner_name,
-                "group_id": group_id,
-            },
-            operator_openid=operator_openid,
-            operator_name=operator_name,
-            db_path=db_path,
-        )
-        ok = not reply.startswith(("[失败]", "[配置缺失]"))
-        return reply, ok
     return f"不支持删除类型：{kind}", False
 
 
@@ -668,18 +652,6 @@ def try_handle_edit_or_delete(
                     db_path=db_path,
                 )
                 return reply
-            if target["kind"] == "meeting":
-                return meeting_service.handle_meeting_action(
-                    {
-                        "action": "delete_meeting",
-                        "meeting_id": target["code"],
-                        "openid": target.get("owner_openid") or operator_openid,
-                        "group_id": group_id,
-                    },
-                    operator_openid=operator_openid,
-                    operator_name=operator_name,
-                    db_path=db_path,
-                )
             return _prompt_delete_confirm(target["kind"], target["code"], skey=skey, db_path=db_path)
         rest = (text[: m.start()] + " " + text[m.end() :]).strip()
         return _apply_edit_to_target(target["kind"], target["code"], rest, operator_openid=operator_openid, operator_name=operator_name, db_path=db_path)
@@ -840,13 +812,6 @@ def _handle_index_reference(
     if kind == "task":
         row = db.get_task_detail(code, db_path=db_path)
         return _format_task_detail(row) if row else f"未找到待办 [{code}]。"
-    if kind == "meeting":
-        return meeting_service.handle_meeting_action(
-            {"action": "meeting_detail", "meeting_id": code, "openid": target.get("owner_openid") or operator_openid},
-            operator_openid=operator_openid,
-            operator_name=operator_name,
-            db_path=db_path,
-        )
     if kind == "announcement":
         a = db.get_announcement_by_id(int(code), db_path=db_path)
         return f"[公告详情] [#{a['id']}]\n内容：{a['content']}\n发布人：{a['creator_name'] or '-'} | 时间：{a['created_at']}" if a else f"未找到公告 #{code}。"
@@ -896,20 +861,6 @@ def try_handle_query(
             return "当前没有可翻页的查询记录。"
         cur_page = int(meta.get("page", 1))
         next_page = cur_page + 1 if text in {"下一页", "下页"} else max(1, cur_page - 1)
-        if meta["entity"] == "meeting":
-            return meeting_service.handle_meeting_action(
-                {
-                    "action": "list_meetings",
-                    "date": meta.get("date"),
-                    "keyword": meta.get("keyword"),
-                    "page": next_page,
-                    "page_size": meta.get("page_size", DEFAULT_PAGE_SIZE),
-                    "group_id": group_id,
-                },
-                operator_openid=operator_openid,
-                operator_name=operator_name,
-                db_path=db_path,
-            )
         return execute_query(
             entity=meta["entity"],
             operator_openid=operator_openid,
@@ -941,13 +892,20 @@ def try_handle_query(
                 return f"[资源详情] [{x['code']}]\n名称：{x['title']} | 占用人：{x['owner']} | 用途：{meta.get('purpose') or '无'} | 状态：{'占用中' if x['status']=='active' else '已释放'}"
             return f"未找到资源 [{m.group(1).upper()}]。"
 
+    # 明确拒绝会议及会议室请求（不假装能约会议室）
+    if (
+        "会议室" in text
+        or re.search(r"(?:查|约|订|改|取消|删|有什么|有哪些|本周|今天|明天).{0,6}会议", text)
+    ) and not any(q in text for q in ("怎么设计", "为什么", "表结构", "接口口径", "报错原因")):
+        return "暂不支持会议及会议室功能（当前支持备忘录、待办、群公告、共享环境锁、群记忆与知识库问答）。"
+
     is_query_intent = (
         any(w in text for w in ("查一下", "查下", "查询", "查看", "搜", "找一下", "有哪些", "有什么", "列表", "看看", "列出"))
         or bool(re.match(r"^(?:帮我|请)?查\b", text))
-        or bool(re.search(r"[^\s]+的(?:备忘录|备忘|笔记|提醒|待办事项|待办|任务|需求|公告|会议)$", text))
+        or bool(re.search(r"[^\s]+的(?:备忘录|备忘|笔记|提醒|待办事项|待办|任务|需求|公告)$", text))
         or bool(
             re.match(
-                r"^(?:已逾期|逾期|已完成|未完成|已阻塞|待验收|待认领|进行中|已撤回|待提醒|已提醒|纯备忘)的?(?:待办|任务|需求|备忘录|备忘|提醒|公告|会议)",
+                r"^(?:已逾期|逾期|已完成|未完成|已阻塞|待验收|待认领|进行中|已撤回|待提醒|已提醒|纯备忘)的?(?:待办|任务|需求|备忘录|备忘|提醒|公告)",
                 text,
             )
         )
@@ -994,26 +952,7 @@ def try_handle_query(
             db_path=db_path,
         )
 
-    # 7. 会议查询
-    if "会议" in text and "会议室" not in text:
-        kw = _extract_keyword(text, ("会议", "日程"))
-        st = 0 if any(w in text for w in ("已删除", "已取消")) else 1
-        return meeting_service.handle_meeting_action(
-            {
-                "action": "list_meetings",
-                "date": date_label or date_from,
-                "keyword": kw,
-                "status": st,
-                "page": 1,
-                "page_size": DEFAULT_PAGE_SIZE,
-                "group_id": group_id,
-            },
-            operator_openid=operator_openid,
-            operator_name=operator_name,
-            db_path=db_path,
-        )
-
-    # 8. 公告查询
+    # 7. 公告查询
     if "公告" in text:
         kw = _extract_keyword(text, ("群公告", "公告"))
         st = "inactive" if any(w in text for w in ("已撤回", "历史", "下线")) else "active"
