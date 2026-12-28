@@ -45,6 +45,26 @@ def run_memo_tick(now_dt: datetime | None = None) -> int:
     return triggered
 
 
+def run_duty_tick(now_dt: datetime | None = None) -> int:
+    """Push daily duty roster reminders at configured HH:MM."""
+    ref = now_dt or datetime.now()
+    today_str = ref.strftime("%Y-%m-%d")
+    due_rosters = db.get_due_duty_rosters(now_dt=ref)
+    triggered = 0
+    for item, person in due_rosters:
+        msg = f"【今日值班提醒 [{item['code']}]】{item['title']}\n今日值班：@{person}"
+        push_webhook_message(msg)
+        db.mark_duty_reminded(item["code"], today_str)
+        triggered += 1
+    return triggered
+
+
+def run_cleanup_tick() -> dict[str, int]:
+    counts = db.cleanup_old_records(retention_days=30, msg_retention_days=7)
+    logger.info("定时清理历史记录完成: %s", counts)
+    return counts
+
+
 def start_scheduler() -> BackgroundScheduler:
     global _scheduler
     if _scheduler is not None:
@@ -66,6 +86,8 @@ def start_scheduler() -> BackgroundScheduler:
             logger.warning("忽略无效的 DAILY_REMIND_TIMES 配置: %s", hm)
 
     sched.add_job(run_announcement_tick, "cron", minute="*", id="announcement_tick", replace_existing=True)
+    sched.add_job(run_duty_tick, "cron", minute="*", id="duty_tick", replace_existing=True)
+    sched.add_job(run_cleanup_tick, "cron", hour=3, minute=30, id="cleanup_tick", replace_existing=True)
     # 5秒级轮询，支持到具体分秒的精准提醒
     sched.add_job(run_memo_tick, "interval", seconds=5, id="memo_tick", replace_existing=True)
     sched.start()

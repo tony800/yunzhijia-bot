@@ -145,9 +145,11 @@ def _extract_memo_status(text: str) -> str:
         return "plain"
     if any(w in text for w in ("逾期", "过期")):
         return "overdue"
+    if any(w in text for w in ("全部", "所有", "历史")):
+        return "all"
     if any(w in text for w in ("待提醒", "未提醒")):
         return "pending"
-    return "all"
+    return "pending"
 
 
 def _extract_task_status(text: str) -> str:
@@ -163,9 +165,11 @@ def _extract_task_status(text: str) -> str:
         return "进行中"
     if "待认领" in text:
         return "待认领"
+    if any(w in text for w in ("全部", "所有", "历史")):
+        return "all"
     if any(w in text for w in ("未完成", "未闭环", "有哪些待办", "我的待办", "待办")):
         return "open"
-    return "all"
+    return "open"
 
 
 def _format_paged_list(
@@ -371,6 +375,42 @@ def execute_query(
             page=page,
             page_size=page_size,
             empty_msg="没有找到符合条件的群共享记忆。",
+        )
+
+    if entity == "link":
+        items, total = db.query_tracker_items_filtered(
+            kind="link",
+            group_id=group_id,
+            keyword=keyword,
+            status="active",
+            date_from=date_from,
+            date_to=date_to,
+            page=page,
+            page_size=page_size,
+            db_path=db_path,
+        )
+        refs = [{"index": i, "kind": "link", "code": x["code"]} for i, x in enumerate(items, 1)]
+        db.save_query_refs(skey, refs, meta=meta, db_path=db_path)
+        lines = []
+        for i, x in enumerate(items, 1):
+            m = json.loads(x["meta_json"] or "{}")
+            parts = [f"{i}. [{x['code']}] {x['title']}"]
+            if m.get("url"):
+                parts.append(f"地址：{m['url']}")
+            if m.get("account"):
+                parts.append(f"账号：{m['account']}")
+            if m.get("password"):
+                parts.append(f"密码：{m['password']}")
+            if m.get("notes"):
+                parts.append(f"备注：{m['notes']}")
+            lines.append(" | ".join(parts))
+        return _format_paged_list(
+            header="团队常用入口导航",
+            lines=lines,
+            total=total,
+            page=page,
+            page_size=page_size,
+            empty_msg="暂未保存常用入口导航，直接把链接/账号发给我即可记住。",
         )
 
     return "不支持的查询类型。"
@@ -953,7 +993,7 @@ def try_handle_query(
 
     is_query_intent = (
         any(w in text for w in ("查一下", "查下", "查询", "查看", "搜", "找一下", "有哪些", "有什么", "列表", "看看", "列出"))
-        or bool(re.match(r"^(?:帮我|请)?查\b", text))
+        or bool(re.match(r"^(?:帮我|请)?查(?:全部|所有|历史)?", text))
         or bool(re.search(r"[^\s]+的(?:备忘录|备忘|笔记|提醒|待办事项|待办|任务|需求|公告)$", text))
         or bool(
             re.match(
@@ -1057,6 +1097,18 @@ def try_handle_query(
             keyword=kw,
             date_from=date_from,
             date_to=date_to,
+            db_path=db_path,
+        )
+
+    # 10. 常用入口导航查询
+    if any(k in text for k in ("常用链接", "入口导航", "常用入口", "链接列表")):
+        kw = _extract_keyword(text, ("常用链接", "入口导航", "常用入口", "链接列表", "链接"))
+        return execute_query(
+            entity="link",
+            operator_openid=operator_openid,
+            operator_name=operator_name,
+            group_id=group_id,
+            keyword=kw,
             db_path=db_path,
         )
 

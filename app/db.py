@@ -4,7 +4,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterator
 
@@ -591,7 +591,13 @@ def upsert_tracker_item(
 ) -> dict:
     now = _now_str()
     meta_str = json.dumps(meta or {}, ensure_ascii=False)
-    prefix_map = {"lock": "LOCK", "relay": "RELAY", "meeting": "MTG"}
+    prefix_map = {
+        "lock": "LOCK",
+        "relay": "RELAY",
+        "duty": "DUTY",
+        "checklist": "CHK",
+        "link": "LINK",
+    }
     prefix = prefix_map.get(kind, "ITEM")
     with get_conn(db_path) as conn:
         if code:
@@ -635,6 +641,119 @@ def list_tracker_items(
     with get_conn(db_path) as conn:
         rows = conn.execute(f"SELECT * FROM tracker_items {where} ORDER BY id DESC LIMIT ?", (*params, limit)).fetchall()
         return [dict(r) for r in rows]
+
+
+def get_tracker_item_by_code(code: str, *, db_path: Path | None = None) -> dict | None:
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM tracker_items WHERE UPPER(code) = ?", (code.strip().upper(),)).fetchone()
+        return dict(row) if row else None
+
+
+def delete_tracker_item(code: str, *, db_path: Path | None = None) -> dict | None:
+    now = _now_str()
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM tracker_items WHERE UPPER(code) = ?", (code.strip().upper(),)).fetchone()
+        if not row:
+            return None
+        conn.execute("UPDATE tracker_items SET status = 'deleted', updated_at = ? WHERE id = ?", (now, row["id"]))
+        return dict(conn.execute("SELECT * FROM tracker_items WHERE id = ?", (row["id"],)).fetchone())
+
+
+def compute_duty_person(meta: dict, target_date: date) -> str:
+    """Compute who is on duty for `target_date` considering overrides and rotation cycle."""
+    ds = target_date.strftime("%Y-%m-%d")
+    overrides = meta.get("overrides") or {}
+    if ds in overrides:
+        return str(overrides[ds])
+    members = [str(m).strip() for m in (meta.get("members") or []) if str(m).strip()]
+    if not members:
+        return ""
+    cycle = str(meta.get("cycle") or "workday").lower()
+    try:
+        start = datetime.strptime(str(meta.get("start_date") or ds)[:10], "%Y-%m-%d").date()
+    except ValueError:
+        start = target_date
+
+    if cycle == "daily":
+        delta = (target_date - start).days
+        return members[delta % len(members)]
+    if cycle == "weekly":
+        delta = (target_date - start).days // 7
+        return members[delta % len(members)]
+
+    # workday (Mon-Fri)
+    if target_date.weekday() >= 5:
+        return ""
+    step = 1 if target_date >= start else -1
+    cur = start
+    workdays = 0
+    while cur != target_date:
+        cur += timedelta(days=step)
+        if cur.weekday() < 5:
+            workdays += step
+    return members[workdays % len(members)]
+
+
+def get_due_duty_rosters(now_dt: datetime | None = None, db_path: Path | None = None) -> list[tuple[dict, str]]:
+    ref = now_dt or datetime.now()
+    today_date = ref.date()
+    today_str = ref.strftime("%Y-%m-%d")
+    now_hm = ref.strftime("%H:%M")
+    due: list[tuple[dict, str]] = []
+    for item in list_tracker_items(kind="duty", status="active", limit=50, db_path=db_path):
+        meta = json.loads(item["meta_json"] or "{}")
+        if str(meta.get("remind_time") or "") != now_hm:
+            continue
+        if str(meta.get("last_reminded_date") or "") == today_str:
+            continue
+        person = compute_duty_person(meta, today_date)
+        if person:
+            due.append((item, person))
+    return due
+
+
+def mark_duty_reminded(code: str, date_str: str, db_path: Path | None = None) -> None:
+    item = get_tracker_item_by_code(code, db_path=db_path)
+    if not item:
+        return
+    meta = json.loads(item["meta_json"] or "{}")
+    meta["last_reminded_date"] = date_str
+    upsert_tracker_item(
+        kind="duty",
+        title=item["title"],
+        status=item["status"],
+        owner=item["owner"],
+        meta=meta,
+        code=item["code"],
+        db_path=db_path,
+    )
+
+
+def cleanup_old_records(
+    *,
+    retention_days: int = 30,
+    msg_retention_days: int = 7,
+    now_dt: datetime | None = None,
+    db_path: Path | None = None,
+) -> dict[str, int]:
+    """Purge historical completed/cancelled memos, closed tasks, and old dedup msg IDs."""
+    ref = now_dt or datetime.now()
+    cutoff = (ref - timedelta(days=retention_days)).strftime("%Y-%m-%d %H:%M:%S")
+    msg_cutoff = (ref - timedelta(days=msg_retention_days)).strftime("%Y-%m-%d %H:%M:%S")
+    with get_conn(db_path) as conn:
+        c_memos = conn.execute(
+            "DELETE FROM memos WHERE status IN ('sent', 'done', 'cancelled') AND updated_at < ?",
+            (cutoff,),
+        ).rowcount
+        c_tasks = conn.execute(
+            "DELETE FROM tasks WHERE status IN ('已完成', '已删除') AND updated_at < ?",
+            (cutoff,),
+        ).rowcount
+        c_msgs = conn.execute(
+            "DELETE FROM processed_msgs WHERE created_at < ?",
+            (msg_cutoff,),
+        ).rowcount
+    return {"memos": int(c_memos), "tasks": int(c_tasks), "processed_msgs": int(c_msgs)}
 
 
 # --- 团队共享记忆体（FAQ / 排查结论 / 会议纪要） ---
