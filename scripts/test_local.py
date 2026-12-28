@@ -197,7 +197,9 @@ def run_tests() -> None:
             assert biz is not None and biz["content"] == "需求统计" and ack is None
             _, ack2 = ws_client.parse_ws_frame('{"cmd":"directpush","needAck":true,"seq":42}')
             assert ack2 == '{"cmd": "ack", "seq": 42}', ack2
-            print("[PASS] 9. 云之家 HMAC-SHA1 精确签名 + WebSocket 地址派生 + 帧解析通过")
+            assert yunzhijia.format_at_reply("王仲欢", "@王仲欢 你好") == "@王仲欢 你好"
+            assert yunzhijia.format_at_reply("@王仲欢", "@王仲欢 @王仲欢 收到") == "@王仲欢 收到"
+            print("[PASS] 9. 云之家 HMAC-SHA1 精确签名 + WebSocket 地址派生 + 帧解析 + @去重通过")
         finally:
             object.__setattr__(cfg.settings, "bot_db_path", orig_db)
 

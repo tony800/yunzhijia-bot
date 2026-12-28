@@ -11,7 +11,7 @@ import websockets
 from app import db, secretary_agent
 from app.commands import try_handle_fast_command
 from app.config import settings
-from app.yunzhijia import derive_websocket_url, push_webhook_message
+from app.yunzhijia import derive_websocket_url, format_at_reply, push_webhook_message
 
 logger = logging.getLogger("yunzhijia_bot")
 
@@ -96,8 +96,7 @@ def _handle_business_message(msg: dict[str, Any]) -> None:
         group_id=robot_id,
     )
     if fast_reply is not None:
-        prefix = f"@{operator_name} " if operator_name else ""
-        push_webhook_message(f"{prefix}{fast_reply}")
+        push_webhook_message(format_at_reply(operator_name, fast_reply))
         return
 
     reply = secretary_agent.handle_with_secretary_agent(
@@ -106,8 +105,7 @@ def _handle_business_message(msg: dict[str, Any]) -> None:
         operator_name=operator_name,
         group_id=robot_id,
     )
-    prefix = f"@{operator_name} " if operator_name else ""
-    push_webhook_message(f"{prefix}{reply}")
+    push_webhook_message(format_at_reply(operator_name, reply))
 
 
 async def _run_ws_loop(ws_url: str) -> None:

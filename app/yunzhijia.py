@@ -67,6 +67,18 @@ def build_sync_reply(text: str, *, success: bool = True) -> dict[str, Any]:
     }
 
 
+def format_at_reply(operator_name: str, text: str) -> str:
+    """Prepend @operator_name once, avoiding duplicate @mentions from LLM output."""
+    body = (text or "").lstrip()
+    name = (operator_name or "").strip().lstrip("@")
+    if not name:
+        return body
+    prefix = f"@{name}"
+    while body.startswith(prefix):
+        body = body[len(prefix) :].lstrip(" ：:,，")
+    return f"{prefix} {body}".strip()
+
+
 def push_webhook_message(text: str, *, webhook_url: str | None = None) -> bool:
     """Send message to a Yunzhijia group robot webhook."""
     url = (webhook_url or settings.webhook_url).strip()

@@ -10,7 +10,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from app import db, scheduler, secretary_agent, ws_client
 from app.commands import HELP_TEXT, try_handle_fast_command
 from app.config import settings
-from app.yunzhijia import build_sync_reply, push_webhook_message, verify_sign
+from app.yunzhijia import build_sync_reply, format_at_reply, push_webhook_message, verify_sign
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("yunzhijia_bot")
@@ -48,8 +48,7 @@ def _async_secretary_reply(content: str, operator_openid: str, operator_name: st
         operator_name=operator_name,
         group_id=group_id,
     )
-    prefix = f"@{operator_name} " if operator_name else ""
-    push_webhook_message(f"{prefix}{reply}")
+    push_webhook_message(format_at_reply(operator_name, reply))
 
 
 @app.post("/yunzhijia/callback")
