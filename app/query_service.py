@@ -20,9 +20,9 @@ _MEMO_STATUS_LABEL = {
 }
 
 _INDEX_REF_RE = re.compile(r"第\s*(\d+)\s*条")
-_CODE_MEMO_RE = re.compile(r"\b(MEMO-\d+)\b", re.IGNORECASE)
-_CODE_TASK_RE = re.compile(r"\b((?:REQ|TASK)-\d+)\b", re.IGNORECASE)
-_CODE_LOCK_RE = re.compile(r"\b(LOCK-\d+)\b", re.IGNORECASE)
+_CODE_MEMO_RE = re.compile(r"(?<![A-Za-z0-9_-])(MEMO-\d+)(?![A-Za-z0-9_-])", re.IGNORECASE)
+_CODE_TASK_RE = re.compile(r"(?<![A-Za-z0-9_-])((?:REQ|TASK)-\d+)(?![A-Za-z0-9_-])", re.IGNORECASE)
+_CODE_LOCK_RE = re.compile(r"(?<![A-Za-z0-9_-])(LOCK-\d+)(?![A-Za-z0-9_-])", re.IGNORECASE)
 _CODE_ANN_RE = re.compile(r"(?:公告\s*#?|#)(\d+)")
 _CODE_MEM_RE = re.compile(r"(?:记忆\s*#?)(\d+)")
 
@@ -430,6 +430,27 @@ def _execute_delete(
     return f"不支持删除类型：{kind}", False
 
 
+def _prompt_batch_delete_confirm(
+    targets: list[tuple[str, str]],
+    *,
+    skey: str,
+    db_path=None,
+) -> str:
+    if len(targets) == 1:
+        return _prompt_delete_confirm(targets[0][0], targets[0][1], skey=skey, db_path=db_path)
+    refs, meta = db.get_query_refs(skey, db_path=db_path)
+    items_meta = [{"kind": k, "code": c} for k, c in targets]
+    meta = {**meta, "pending_delete": {"items": items_meta}}
+    db.save_query_refs(skey, refs, meta=meta, db_path=db_path)
+    lines = []
+    for i, (k, c) in enumerate(targets, 1):
+        if k == "memo" and (m := db.get_memo_detail(c, db_path=db_path)):
+            lines.append(f"{i}. [{m['code']}] {m['content']}（创建人：{m['creator_name'] or '-'}）")
+        elif k == "task" and (t := db.get_task_detail(c, db_path=db_path)):
+            lines.append(f"{i}. [{t['code']}] {t['title']}（创建人：{t['creator_name'] or '-'}）")
+        else:
+            lines.append(f"{i}. [{c}]")
+    return f"请确认是否批量删除以下 {len(targets)} 条记录（回复「确认删除」或「确认」即可执行）：\n" + "\n".join(lines)
 def _prompt_delete_confirm(
     kind: str,
     code: str,
@@ -607,20 +628,30 @@ def try_handle_edit_or_delete(
         refs, meta = db.get_query_refs(skey, db_path=db_path)
         pending = meta.get("pending_delete")
         if pending:
-            reply, ok = _execute_delete(
-                pending["kind"],
-                pending["code"],
-                operator_openid=operator_openid,
-                operator_name=operator_name,
-                group_id=group_id,
-                owner_openid=str(pending.get("owner_openid") or ""),
-                owner_name=str(pending.get("owner_name") or ""),
-                db_path=db_path,
-            )
-            if ok:
+            pending_items = pending.get("items") or [pending]
+            replies: list[str] = []
+            all_ok = True
+            for pitem in pending_items:
+                reply, ok = _execute_delete(
+                    pitem["kind"],
+                    pitem["code"],
+                    operator_openid=operator_openid,
+                    operator_name=operator_name,
+                    group_id=group_id,
+                    owner_openid=str(pitem.get("owner_openid") or ""),
+                    owner_name=str(pitem.get("owner_name") or ""),
+                    db_path=db_path,
+                )
+                replies.append(reply)
+                if not ok:
+                    all_ok = False
+            if all_ok:
                 meta.pop("pending_delete", None)
                 db.save_query_refs(skey, refs, meta=meta, db_path=db_path)
-            return reply
+            return "\n---\n".join(replies)
+        # 若无 L1 pending_delete 但群内存在活跃多轮上下文（如 L2 大模型刚刚追问确认），放行给 L2 处理
+        if db.get_session_messages(skey, db_path=db_path):
+            return None
         return "当前没有待确认的操作，请直接说明你需要处理的事项。"
 
     is_confirmed = _is_confirm_text(text)
@@ -630,52 +661,73 @@ def try_handle_edit_or_delete(
     if not is_delete and not is_edit:
         return None
 
-    # 2. 按序号引用（第N条）
-    if m := _INDEX_REF_RE.search(text):
-        idx = int(m.group(1))
+    # 2. 按序号引用（支持单条或批量“第1条和第2条”）
+    idx_matches = list(_INDEX_REF_RE.finditer(text))
+    if idx_matches:
         refs, _ = db.get_query_refs(skey, db_path=db_path)
         if not refs:
             return "当前没有可引用的查询列表，请先查询后再按序号操作。"
-        target = next((r for r in refs if r["index"] == idx), None)
-        if not target:
-            return f"序号超出范围（当前列表共 {len(refs)} 条）。"
+        targets: list[dict] = []
+        for im in idx_matches:
+            idx = int(im.group(1))
+            t = next((r for r in refs if r["index"] == idx), None)
+            if not t:
+                return f"序号 {idx} 超出范围（当前列表共 {len(refs)} 条）。"
+            if t not in targets:
+                targets.append(t)
         if is_delete:
             if is_confirmed:
-                reply, _ = _execute_delete(
-                    target["kind"],
-                    target["code"],
-                    operator_openid=operator_openid,
-                    operator_name=operator_name,
-                    group_id=group_id,
-                    owner_openid=str(target.get("owner_openid") or ""),
-                    owner_name=str(target.get("owner_name") or ""),
-                    db_path=db_path,
-                )
-                return reply
-            return _prompt_delete_confirm(target["kind"], target["code"], skey=skey, db_path=db_path)
-        rest = (text[: m.start()] + " " + text[m.end() :]).strip()
-        return _apply_edit_to_target(target["kind"], target["code"], rest, operator_openid=operator_openid, operator_name=operator_name, db_path=db_path)
+                outs = []
+                for t in targets:
+                    r, _ = _execute_delete(
+                        t["kind"],
+                        t["code"],
+                        operator_openid=operator_openid,
+                        operator_name=operator_name,
+                        group_id=group_id,
+                        owner_openid=str(t.get("owner_openid") or ""),
+                        owner_name=str(t.get("owner_name") or ""),
+                        db_path=db_path,
+                    )
+                    outs.append(r)
+                return "\n---\n".join(outs)
+            return _prompt_batch_delete_confirm([(t["kind"], t["code"]) for t in targets], skey=skey, db_path=db_path)
+        first_m = idx_matches[0]
+        rest = (text[: first_m.start()] + " " + text[first_m.end() :]).strip()
+        return _apply_edit_to_target(targets[0]["kind"], targets[0]["code"], rest, operator_openid=operator_openid, operator_name=operator_name, db_path=db_path)
 
-    # 3. 按显式编号（MEMO-xxx / REQ-xxx / TASK-xxx / 公告#N / 记忆#N）
-    if m := _CODE_MEMO_RE.search(text):
-        code = m.group(1).upper()
+    # 3. 按显式编号（支持单条或批量：MEMO-001和MEMO-003 / REQ-001、REQ-002）
+    memo_codes = [c.upper() for c in _CODE_MEMO_RE.findall(text)]
+    if memo_codes:
+        uniq_codes = list(dict.fromkeys(memo_codes))
         if is_delete:
             if is_confirmed:
-                reply, _ = _execute_delete("memo", code, operator_openid=operator_openid, operator_name=operator_name, db_path=db_path)
-                return reply
-            return _prompt_delete_confirm("memo", code, skey=skey, db_path=db_path)
-        rest = (text[: m.start()] + " " + text[m.end() :]).strip()
-        return _apply_edit_to_target("memo", code, rest, operator_openid=operator_openid, operator_name=operator_name, db_path=db_path)
+                outs = [
+                    _execute_delete("memo", c, operator_openid=operator_openid, operator_name=operator_name, db_path=db_path)[0]
+                    for c in uniq_codes
+                ]
+                return "\n---\n".join(outs)
+            return _prompt_batch_delete_confirm([("memo", c) for c in uniq_codes], skey=skey, db_path=db_path)
+        first_m = _CODE_MEMO_RE.search(text)
+        assert first_m is not None
+        rest = (text[: first_m.start()] + " " + text[first_m.end() :]).strip()
+        return _apply_edit_to_target("memo", uniq_codes[0], rest, operator_openid=operator_openid, operator_name=operator_name, db_path=db_path)
 
-    if m := _CODE_TASK_RE.search(text):
-        code = m.group(1).upper()
+    task_codes = [c.upper() for c in _CODE_TASK_RE.findall(text)]
+    if task_codes:
+        uniq_codes = list(dict.fromkeys(task_codes))
         if is_delete:
             if is_confirmed:
-                reply, _ = _execute_delete("task", code, operator_openid=operator_openid, operator_name=operator_name, db_path=db_path)
-                return reply
-            return _prompt_delete_confirm("task", code, skey=skey, db_path=db_path)
-        rest = (text[: m.start()] + " " + text[m.end() :]).strip()
-        return _apply_edit_to_target("task", code, rest, operator_openid=operator_openid, operator_name=operator_name, db_path=db_path)
+                outs = [
+                    _execute_delete("task", c, operator_openid=operator_openid, operator_name=operator_name, db_path=db_path)[0]
+                    for c in uniq_codes
+                ]
+                return "\n---\n".join(outs)
+            return _prompt_batch_delete_confirm([("task", c) for c in uniq_codes], skey=skey, db_path=db_path)
+        first_m = _CODE_TASK_RE.search(text)
+        assert first_m is not None
+        rest = (text[: first_m.start()] + " " + text[first_m.end() :]).strip()
+        return _apply_edit_to_target("task", uniq_codes[0], rest, operator_openid=operator_openid, operator_name=operator_name, db_path=db_path)
 
     if ("公告" in text) and (m := _CODE_ANN_RE.search(text)):
         code = m.group(1)
@@ -918,7 +970,33 @@ def try_handle_query(
     date_from, date_to, date_label = _extract_date_bounds(text)
     owner_filter = _extract_owner_filter(text, operator_name)
 
-    # 5. 备忘录 / 提醒查询（默认返回全部人，支持按人过滤）
+    # 5. 组合查询：同时问“定时任务或者待办事项”
+    if "定时" in text and any(k in text for k in ("待办", "任务")):
+        task_part = execute_query(
+            entity="task",
+            operator_openid=operator_openid,
+            operator_name=operator_name,
+            group_id=group_id,
+            owner_filter=owner_filter,
+            status=_extract_task_status(text),
+            date_from=date_from,
+            date_to=date_to,
+            db_path=db_path,
+        )
+        memo_part = execute_query(
+            entity="memo",
+            operator_openid=operator_openid,
+            operator_name=operator_name,
+            group_id=group_id,
+            owner_filter=owner_filter,
+            status="pending",
+            date_from=date_from,
+            date_to=date_to,
+            db_path=db_path,
+        )
+        return f"{task_part}\n\n{memo_part}"
+
+    # 6. 备忘录 / 提醒查询（默认返回全部人，支持按人过滤）
     if any(k in text for k in ("备忘", "笔记", "提醒")):
         kw = _extract_keyword(text, ("备忘录", "备忘", "笔记", "提醒", owner_filter))
         st = _extract_memo_status(text)

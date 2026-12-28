@@ -240,7 +240,21 @@ def test_4_ttl_isolation_variants_and_mentions() -> None:
             r_conf = _post_cb(client, msg_id="v4", content="好的，确认", robot_id="grp-a")
             assert "已删除备忘" in r_conf and db.get_memo_detail(m2["code"])["status"] == "cancelled"
             assert db.get_memo_detail(m1["code"])["status"] == "pending"
-            print("[PASS] 4. TTL过期、跨群隔离、@前缀、语序与确认取消变体通过")
+
+            # 真实截图场景：云之家引用回复「回复@老六：删除...和...」->「回复@老六：确认删除」+ 每个周五 + 定时任务/待办组合查询
+            r_w = _post_cb(client, msg_id="w1", content="@老六 每个周五17:30提醒大家写周报", robot_id="grp-real", robot_name="老六")
+            assert "每周五 17:30" in r_w, r_w
+            ma = db.create_memo(content="喝水", creator_openid="u1", creator_name="王仲欢", group_id="grp-real")
+            mb = db.create_memo(content="查日志", creator_openid="u1", creator_name="王仲欢", group_id="grp-real")
+            r_both = _post_cb(client, msg_id="w2", content="@老六 现在有哪些定时任务或者待办事项", robot_id="grp-real", robot_name="老六")
+            assert "备忘录列表" in r_both and "待办" in r_both, r_both
+            r_bask = _post_cb(client, msg_id="w3", content=f"回复@老六：删除{ma['code']}和{mb['code']}", robot_id="grp-real", robot_name="老六")
+            assert "批量删除" in r_bask and ma["code"] in r_bask and mb["code"] in r_bask, r_bask
+            r_bok = _post_cb(client, msg_id="w4", content="回复@老六：确认删除", robot_id="grp-real", robot_name="老六")
+            assert db.get_memo_detail(ma["code"])["status"] == "cancelled"
+            assert db.get_memo_detail(mb["code"])["status"] == "cancelled"
+            assert "已删除备忘" in r_bok, r_bok
+            print("[PASS] 4. TTL过期、跨群隔离、@前缀、语序与确认取消变体、引用回复批量删除通过")
         finally:
             object.__setattr__(cfg.settings, "bot_db_path", orig_db)
 

@@ -23,8 +23,8 @@ HELP_TEXT = """我是研发群「需求助手」，你可以直接用自然语�
 • 记忆与公告：记住 测试账号：admin / 123456 / 发布公告 <内容> [每日09:30] / 查看公告
 • 知识问答：直接提问《智慧记业务架构》业务规则、接口口径或历史坑点"""
 
-_CODE_RE = re.compile(r"\b((?:REQ|TASK)-\d+)\b", re.IGNORECASE)
-_MEMO_CODE_RE = re.compile(r"\b(MEMO-\d+)\b", re.IGNORECASE)
+_CODE_RE = re.compile(r"(?<![A-Za-z0-9_-])((?:REQ|TASK)-\d+)(?![A-Za-z0-9_-])", re.IGNORECASE)
+_MEMO_CODE_RE = re.compile(r"(?<![A-Za-z0-9_-])(MEMO-\d+)(?![A-Za-z0-9_-])", re.IGNORECASE)
 _DUE_RE = re.compile(r"(?:截止|到期|due)[:：]?\s*(\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?)", re.IGNORECASE)
 _PRIORITY_RE = re.compile(r"\b(P[012])\b", re.IGNORECASE)
 _ASSIGNEE_RE = re.compile(r"(?:负责人[:：]\s*@?([^\s]+)|@([^\s]+))")
@@ -33,11 +33,13 @@ _REMIND_TIME_RE = re.compile(r"每日\s*(\d{1,2}:\d{2})")
 
 def _strip_mentions(text: str, robot_name: str = "") -> str:
     cleaned = text.strip()
+    cleaned = re.sub(r"^回复\s*", "", cleaned).strip()
     if robot_name:
         rname = robot_name.strip().lstrip("@")
         if rname and cleaned.startswith(f"@{rname}"):
-            cleaned = cleaned[len(rname) + 1 :].lstrip()
-    return re.sub(r"^@\S+\s+", "", cleaned).strip()
+            cleaned = cleaned[len(rname) + 1 :].lstrip(" ：:")
+    cleaned = re.sub(r"^@\S+[：:\s]+", "", cleaned).strip()
+    return cleaned
 
 
 def _extract_task_fields(raw: str) -> tuple[str, str, str, str]:
