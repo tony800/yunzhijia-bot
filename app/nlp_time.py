@@ -9,6 +9,20 @@ _CN_NUM = {
     "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
 }
 _WEEKDAY_MAP = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+_WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def format_repeat_rule(rule: str) -> str:
+    if not rule:
+        return ""
+    if rule.startswith("daily:"):
+        return f"每天 {rule.split(':', 1)[1]}"
+    if rule.startswith("workday:"):
+        return f"工作日 {rule.split(':', 1)[1]}"
+    if rule.startswith("weekly:"):
+        parts = rule.split(":")
+        return f"每{_WEEKDAY_NAMES[int(parts[1])]} {parts[2]}:{parts[3]}"
+    return rule
 
 
 def _cn_to_int(s: str) -> int | None:

@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta
 
-from app import db, kb_service
-from app.nlp_time import parse_chinese_schedule
+from app import db, kb_service, meeting_service, query_service
 
 logger = logging.getLogger("yunzhijia_bot")
 
@@ -67,19 +65,82 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
-            "name": "manage_meeting_room",
-            "description": "查询空闲会议室或预订会议室（预订成功后自动生成会前10分钟提醒）。",
+            "name": "query_records",
+            "description": "统一只读查询已有备忘录(memo)、待办/公共任务(task)、群公告(announcement)、环境占用锁(lock)、群共享记忆(memory)，支持列表、关键词、日期范围、状态筛选与分页。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["check", "book", "cancel"]},
-                    "room_name": {"type": "string", "description": "会议室名称，如 301室 / 302室"},
-                    "date": {"type": "string", "description": "日期 YYYY-MM-DD"},
-                    "start_time": {"type": "string", "description": "开始时间 HH:MM"},
-                    "end_time": {"type": "string", "description": "结束时间 HH:MM"},
-                    "topic": {"type": "string", "description": "会议主题"},
-                    "attendees": {"type": "string", "description": "参会人，如 @张三 @李四"},
-                    "code": {"type": "string", "description": "取消时的预约编号如 MTG-001"},
+                    "entity": {"type": "string", "enum": ["memo", "task", "announcement", "lock", "memory"]},
+                    "owner_filter": {"type": "string", "description": "按人筛选（如 张三），不传则查全部人"},
+                    "keyword": {"type": "string", "description": "关键词"},
+                    "status": {"type": "string", "description": "状态过滤"},
+                    "date_from": {"type": "string", "description": "起始日期 YYYY-MM-DD"},
+                    "date_to": {"type": "string", "description": "结束日期 YYYY-MM-DD"},
+                    "page": {"type": "integer", "description": "页码，默认1"},
+                },
+                "required": ["entity"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_meeting_room",
+            "description": "云之家智能会议与会议室管理：查会议室(支持人数/地点/类型/设备/名称筛选)、找候选会议室、查会议室详情/类型、创建单个或批量会议(支持提醒与重复)、查我的会议、查会议详情、编辑或取消(删除)会议。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "list_rooms",
+                            "room_detail",
+                            "room_types",
+                            "find_available_rooms",
+                            "create_meeting",
+                            "create_batch_meetings",
+                            "list_meetings",
+                            "meeting_detail",
+                            "update_meeting",
+                            "delete_meeting",
+                            "check",
+                            "book",
+                            "cancel",
+                        ],
+                    },
+                    "meeting_id": {"type": "string", "description": "会议ID（查询详情/编辑/取消时使用）"},
+                    "meeting_room_id": {"type": "string", "description": "会议室ID"},
+                    "room_name": {"type": "string", "description": "会议室名称或关键词"},
+                    "title": {"type": "string", "description": "会议主题"},
+                    "new_title": {"type": "string", "description": "编辑后的新主题"},
+                    "content": {"type": "string", "description": "会议内容/议程"},
+                    "place": {"type": "string", "description": "会议地点"},
+                    "date": {"type": "string", "description": "日期，如 2026-12-30 / 今天 / 明天 / 本周"},
+                    "start_time": {"type": "string", "description": "开始时间，如 14:00 或 明天下午2点"},
+                    "end_time": {"type": "string", "description": "结束时间，如 15:30"},
+                    "duration": {"type": "string", "description": "会议时长，如 1小时 / 30分钟 / 1.5小时"},
+                    "attendees": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "参会人姓名或oid列表",
+                    },
+                    "min_seats": {"type": "integer", "description": "最少容纳人数筛选"},
+                    "type_name": {"type": "string", "description": "会议室类型名称筛选"},
+                    "equipment": {"type": "string", "description": "设备筛选：投影仪/电视机/视频会议/白板"},
+                    "only_enabled": {"type": "boolean", "description": "是否仅筛选启用会议室，默认true"},
+                    "is_remind": {"type": "integer", "description": "是否提前提醒：1提醒/0不提醒"},
+                    "remind_minutes": {"type": "integer", "description": "提前提醒分钟数"},
+                    "is_repeat": {"type": "integer", "description": "是否重复会议：1/0"},
+                    "repeat_type": {"type": "string", "description": "重复类型：1每天/2每周/3每月/4每年"},
+                    "repeat_end_time": {"type": "string", "description": "重复结束日期时间"},
+                    "confirmed": {"type": "boolean", "description": "用户已确认编辑或取消"},
+                    "meetings": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "批量创建时的会议列表",
+                    },
+                    "topic": {"type": "string", "description": "兼容字段，等同 title"},
+                    "code": {"type": "string", "description": "兼容字段，等同 meeting_id"},
                 },
                 "required": ["action"],
             },
@@ -203,56 +264,26 @@ def execute_tool(
             row = db.update_memo(args["code"], status="cancelled")
             return json.dumps(row or {"error": "未找到该备忘"}, ensure_ascii=False)
 
+    if name == "query_records":
+        return query_service.execute_query(
+            entity=str(args.get("entity") or "memo"),
+            operator_openid=operator_openid,
+            operator_name=operator_name,
+            group_id=group_id,
+            owner_filter=str(args.get("owner_filter") or ""),
+            keyword=str(args.get("keyword") or ""),
+            status=str(args.get("status") or "all"),
+            date_from=str(args.get("date_from") or ""),
+            date_to=str(args.get("date_to") or ""),
+            page=int(args.get("page") or 1),
+        )
+
     if name == "manage_meeting_room":
-        act = args.get("action")
-        date_str = args.get("date") or datetime.now().strftime("%Y-%m-%d")
-        bookings = db.list_tracker_items(kind="meeting", status="active", limit=50)
-        day_bookings = []
-        for b in bookings:
-            meta = json.loads(b["meta_json"] or "{}")
-            if meta.get("date") == date_str:
-                day_bookings.append({"code": b["code"], "room": b["title"], "owner": b["owner"], **meta})
-
-        if act == "check":
-            return json.dumps({"date": date_str, "available_rooms": list(DEFAULT_ROOMS), "booked": day_bookings}, ensure_ascii=False)
-
-        if act == "book":
-            room = args.get("room_name") or DEFAULT_ROOMS[0]
-            start_t = args.get("start_time") or "14:00"
-            end_t = args.get("end_time") or "15:00"
-            for b in day_bookings:
-                if b["room"] == room and not (end_t <= b.get("start_time", "") or start_t >= b.get("end_time", "")):
-                    return json.dumps({"error": f"{room} 在 {date_str} {b['start_time']}-{b['end_time']} 已被 {b['owner']} 预订"}, ensure_ascii=False)
-            topic = args.get("topic") or "团队会议"
-            attendees = args.get("attendees") or ""
-            item = db.upsert_tracker_item(
-                kind="meeting",
-                title=room,
-                status="active",
-                owner=operator_name or operator_openid,
-                meta={"date": date_str, "start_time": start_t, "end_time": end_t, "topic": topic, "attendees": attendees},
-                group_id=group_id,
-                created_by=operator_name,
-            )
-            # 自动生成会前 10 分钟提醒
-            try:
-                meet_dt = datetime.strptime(f"{date_str} {start_t}", "%Y-%m-%d %H:%M")
-                remind_dt = meet_dt - timedelta(minutes=10)
-                db.create_memo(
-                    content=f"会议即将开始：{topic}（地点：{room}，{start_t}-{end_t}）",
-                    remind_at=remind_dt.strftime("%Y-%m-%d %H:%M:%S"),
-                    target_users=attendees or (f"@{operator_name}" if operator_name else ""),
-                    creator_openid=operator_openid,
-                    creator_name=operator_name,
-                    group_id=group_id,
-                )
-            except ValueError:
-                pass
-            return json.dumps({"ok": True, "booking": item, "auto_reminder": "已自动设置会前10分钟提醒"}, ensure_ascii=False)
-
-        if act == "cancel" and args.get("code"):
-            item = db.upsert_tracker_item(kind="meeting", title="", status="cancelled", code=args["code"])
-            return json.dumps(item, ensure_ascii=False)
+        return meeting_service.handle_meeting_action(
+            {**args, "group_id": group_id},
+            operator_openid=operator_openid,
+            operator_name=operator_name,
+        )
 
     if name == "manage_resource_lock":
         act = args.get("action")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -12,6 +13,18 @@ from app.config import settings
 VALID_STATUSES = ("待认领", "进行中", "待验收", "已完成", "已阻塞")
 OPEN_STATUSES = ("待认领", "进行中", "待验收", "已阻塞")
 VALID_PRIORITIES = ("P0", "P1", "P2")
+
+_SESSION_LOCKS_GUARD = threading.Lock()
+_SESSION_LOCKS: dict[str, threading.Lock] = {}
+
+
+def get_session_lock(session_key: str) -> threading.Lock:
+    with _SESSION_LOCKS_GUARD:
+        lock = _SESSION_LOCKS.get(session_key)
+        if lock is None:
+            lock = threading.Lock()
+            _SESSION_LOCKS[session_key] = lock
+        return lock
 
 
 def _now_str() -> str:
@@ -118,6 +131,21 @@ def init_db(db_path: Path | None = None) -> None:
                 messages_json TEXT NOT NULL DEFAULT '[]',
                 updated_at TEXT NOT NULL
             );
+
+            -- 群内通讯录（姓名 <-> openid/oid 映射，随发言自动沉淀）
+            CREATE TABLE IF NOT EXISTS user_directory (
+                openid TEXT PRIMARY KEY,
+                name TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            -- 最近一次查询结果的序号引用映射（支持“打开第2条”等）
+            CREATE TABLE IF NOT EXISTS query_refs (
+                session_key TEXT PRIMARY KEY,
+                refs_json TEXT NOT NULL DEFAULT '[]',
+                meta_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL
+            );
             """
         )
         cols = {r[1] for r in conn.execute("PRAGMA table_info(memos)").fetchall()}
@@ -128,6 +156,7 @@ def init_db(db_path: Path | None = None) -> None:
 @contextmanager
 def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
     target = db_path or settings.bot_db_path
+    target.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(target, timeout=10)
     conn.row_factory = sqlite3.Row
     try:
@@ -200,6 +229,7 @@ def create_task(
 def update_task(
     code: str,
     *,
+    title: str | None = None,
     status: str | None = None,
     assignee: str | None = None,
     due_date: str | None = None,
@@ -211,7 +241,8 @@ def update_task(
         row = conn.execute("SELECT * FROM tasks WHERE UPPER(code) = ?", (norm_code,)).fetchone()
         if not row:
             return None
-        new_status = status if status in VALID_STATUSES else row["status"]
+        new_title = row["title"] if title is None else title.strip()
+        new_status = status if (status in VALID_STATUSES or status == "已删除") else row["status"]
         new_assignee = row["assignee"] if assignee is None else assignee.strip()
         new_due = row["due_date"] if due_date is None else due_date.strip()
         new_priority = priority if priority in VALID_PRIORITIES else row["priority"]
@@ -220,13 +251,13 @@ def update_task(
         conn.execute(
             """
             UPDATE tasks
-            SET status = ?, assignee = ?, due_date = ?, priority = ?, updated_at = ?, closed_at = ?
+            SET title = ?, status = ?, assignee = ?, due_date = ?, priority = ?, updated_at = ?, closed_at = ?
             WHERE id = ?
             """,
-            (new_status, new_assignee, new_due, new_priority, now, closed_at, row["id"]),
+            (new_title, new_status, new_assignee, new_due, new_priority, now, closed_at, row["id"]),
         )
         updated = dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (row["id"],)).fetchone())
-    if due_date is not None or status is not None or assignee is not None:
+    if due_date is not None or status is not None or assignee is not None or title is not None:
         sync_task_deadline_memo(updated, db_path=db_path)
     return updated
 
@@ -261,7 +292,7 @@ def list_tasks(
 def get_task_stats(db_path: Path | None = None) -> dict:
     today = datetime.now().strftime("%Y-%m-%d")
     with get_conn(db_path) as conn:
-        all_rows = [dict(r) for r in conn.execute("SELECT * FROM tasks ORDER BY id DESC").fetchall()]
+        all_rows = [dict(r) for r in conn.execute("SELECT * FROM tasks WHERE status != '已删除' ORDER BY id DESC").fetchall()]
 
     by_status = {s: 0 for s in VALID_STATUSES}
     overdue: list[dict] = []
@@ -332,6 +363,34 @@ def deactivate_announcement(ann_id: int, db_path: Path | None = None) -> bool:
         return cur.rowcount > 0
 
 
+def get_announcement_by_id(ann_id: int, db_path: Path | None = None) -> dict | None:
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM announcements WHERE id = ?", (ann_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def update_announcement(
+    ann_id: int,
+    *,
+    content: str | None = None,
+    remind_time: str | None = None,
+    db_path: Path | None = None,
+) -> dict | None:
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM announcements WHERE id = ?", (ann_id,)).fetchone()
+        if not row:
+            return None
+        conn.execute(
+            "UPDATE announcements SET content = ?, remind_time = ? WHERE id = ?",
+            (
+                row["content"] if content is None else content.strip(),
+                row["remind_time"] if remind_time is None else remind_time.strip(),
+                ann_id,
+            ),
+        )
+        return dict(conn.execute("SELECT * FROM announcements WHERE id = ?", (ann_id,)).fetchone())
+
+
 # --- 智能备忘录 & 分秒级定时提醒 ---
 def create_memo(
     *,
@@ -377,7 +436,7 @@ def create_memo(
 def sync_task_deadline_memo(task: dict, *, db_path: Path | None = None) -> dict | None:
     task_code = task["code"]
     due_raw = (task.get("due_date") or "").strip()
-    if task.get("status") == "已完成" or not due_raw:
+    if task.get("status") in ("已完成", "已删除") or not due_raw:
         with get_conn(db_path) as conn:
             conn.execute(
                 "UPDATE memos SET status = 'cancelled', updated_at = ? WHERE linked_task_code = ? AND status = 'pending'",
@@ -424,6 +483,7 @@ def update_memo(
     content: str | None = None,
     remind_at: str | None = None,
     repeat_rule: str | None = None,
+    target_users: str | None = None,
     status: str | None = None,
     db_path: Path | None = None,
 ) -> dict | None:
@@ -436,13 +496,14 @@ def update_memo(
         conn.execute(
             """
             UPDATE memos
-            SET content = ?, remind_at = ?, repeat_rule = ?, status = ?, updated_at = ?
+            SET content = ?, remind_at = ?, repeat_rule = ?, target_users = ?, status = ?, updated_at = ?
             WHERE id = ?
             """,
             (
                 row["content"] if content is None else content.strip(),
                 row["remind_at"] if remind_at is None else remind_at.strip(),
                 row["repeat_rule"] if repeat_rule is None else repeat_rule.strip(),
+                row["target_users"] if target_users is None else target_users.strip(),
                 row["status"] if status is None else status.strip(),
                 now,
                 row["id"],
@@ -615,6 +676,44 @@ def save_group_memory(
         return dict(conn.execute("SELECT * FROM group_memories WHERE id = ?", (cur.lastrowid,)).fetchone())
 
 
+def get_group_memory_by_id(mem_id: int, db_path: Path | None = None) -> dict | None:
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM group_memories WHERE id = ?", (mem_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def update_group_memory(
+    mem_id: int,
+    *,
+    title: str | None = None,
+    content: str | None = None,
+    db_path: Path | None = None,
+) -> dict | None:
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM group_memories WHERE id = ?", (mem_id,)).fetchone()
+        if not row:
+            return None
+        conn.execute(
+            "UPDATE group_memories SET title = ?, content = ?, updated_at = ? WHERE id = ?",
+            (
+                row["title"] if title is None else title.strip(),
+                row["content"] if content is None else content.strip(),
+                _now_str(),
+                mem_id,
+            ),
+        )
+        return dict(conn.execute("SELECT * FROM group_memories WHERE id = ?", (mem_id,)).fetchone())
+
+
+def delete_group_memory(mem_id: int, db_path: Path | None = None) -> dict | None:
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM group_memories WHERE id = ?", (mem_id,)).fetchone()
+        if not row:
+            return None
+        conn.execute("DELETE FROM group_memories WHERE id = ?", (mem_id,))
+        return dict(row)
+
+
 def search_group_memories(query: str, *, limit: int = 5, db_path: Path | None = None) -> list[dict]:
     tokens = [t.strip() for t in query.replace("？", " ").replace("?", " ").split() if len(t.strip()) >= 2]
     with get_conn(db_path) as conn:
@@ -661,19 +760,25 @@ def get_recent_chat_messages(group_id: str = "", limit: int = 30, db_path: Path 
         return [dict(r) for r in reversed(rows)]
 
 
-def get_session_messages(session_key: str, db_path: Path | None = None) -> list[dict]:
+def get_session_messages(session_key: str, *, ttl_minutes: int = 15, db_path: Path | None = None) -> list[dict]:
     with get_conn(db_path) as conn:
-        row = conn.execute("SELECT messages_json FROM conversation_sessions WHERE session_key = ?", (session_key,)).fetchone()
+        row = conn.execute(
+            "SELECT messages_json, updated_at FROM conversation_sessions WHERE session_key = ?",
+            (session_key,),
+        ).fetchone()
         if not row:
             return []
         try:
-            return json.loads(row["messages_json"])[-8:]
+            updated = datetime.strptime(row["updated_at"], "%Y-%m-%d %H:%M:%S")
+            if (datetime.now() - updated).total_seconds() > ttl_minutes * 60:
+                return []
+            return json.loads(row["messages_json"])[-10:]
         except Exception:
             return []
 
 
 def save_session_messages(session_key: str, messages: list[dict], db_path: Path | None = None) -> None:
-    trimmed = messages[-8:]
+    trimmed = messages[-10:]
     with get_conn(db_path) as conn:
         conn.execute(
             """
@@ -683,3 +788,356 @@ def save_session_messages(session_key: str, messages: list[dict], db_path: Path 
             """,
             (session_key, json.dumps(trimmed, ensure_ascii=False), _now_str()),
         )
+
+
+def append_session_turn(
+    session_key: str,
+    user_content: str,
+    assistant_content: str,
+    *,
+    db_path: Path | None = None,
+) -> None:
+    """Thread-safe append of a single (user, assistant) turn to conversation_sessions."""
+    with get_session_lock(session_key):
+        history = get_session_messages(session_key, db_path=db_path)
+        history.extend(
+            [
+                {"role": "user", "content": user_content},
+                {"role": "assistant", "content": assistant_content},
+            ]
+        )
+        save_session_messages(session_key, history, db_path=db_path)
+
+
+def upsert_user_oid(openid: str, name: str, db_path: Path | None = None) -> None:
+    oid = (openid or "").strip()
+    uname = (name or "").strip().lstrip("@")
+    if not oid or not uname:
+        return
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO user_directory(openid, name, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(openid) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at
+            """,
+            (oid, uname, _now_str()),
+        )
+
+
+def find_users_by_name(name: str, db_path: Path | None = None) -> list[dict]:
+    """Find matching users by name (exact match first, then substring match)."""
+    target = (name or "").strip().lstrip("@")
+    if not target:
+        return []
+    with get_conn(db_path) as conn:
+        exact = conn.execute(
+            "SELECT openid, name FROM user_directory WHERE name = ? ORDER BY updated_at DESC",
+            (target,),
+        ).fetchall()
+        if exact:
+            return [dict(r) for r in exact]
+        fuzzy = conn.execute(
+            "SELECT openid, name FROM user_directory WHERE name LIKE ? ORDER BY updated_at DESC LIMIT 10",
+            (f"%{target}%",),
+        ).fetchall()
+        return [dict(r) for r in fuzzy]
+
+
+# --- 序号引用上下文 ---
+def save_query_refs(
+    session_key: str,
+    refs: list[dict],
+    *,
+    meta: dict | None = None,
+    db_path: Path | None = None,
+) -> None:
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO query_refs(session_key, refs_json, meta_json, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(session_key) DO UPDATE SET
+                refs_json = excluded.refs_json,
+                meta_json = excluded.meta_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                session_key,
+                json.dumps(refs, ensure_ascii=False),
+                json.dumps(meta or {}, ensure_ascii=False),
+                _now_str(),
+            ),
+        )
+
+
+def get_query_refs(session_key: str, *, ttl_minutes: int = 15, db_path: Path | None = None) -> tuple[list[dict], dict]:
+    try:
+        with get_conn(db_path) as conn:
+            row = conn.execute(
+                "SELECT refs_json, meta_json, updated_at FROM query_refs WHERE session_key = ?",
+                (session_key,),
+            ).fetchone()
+    except sqlite3.OperationalError:
+        return [], {}
+    if not row:
+        return [], {}
+    try:
+        updated = datetime.strptime(row["updated_at"], "%Y-%m-%d %H:%M:%S")
+        if (datetime.now() - updated).total_seconds() > ttl_minutes * 60:
+            return [], {}
+        return json.loads(row["refs_json"]), json.loads(row["meta_json"])
+    except Exception:
+        return [], {}
+
+
+# --- 全品类只读查询（备忘录与待办默认返回全部人的数据，支持按人主动筛选；公告/资源锁/群记忆维持群范围） ---
+def query_memos_filtered(
+    *,
+    owner_filter: str = "",
+    keyword: str = "",
+    status: str = "all",
+    date_from: str = "",
+    date_to: str = "",
+    page: int = 1,
+    page_size: int = 5,
+    db_path: Path | None = None,
+) -> tuple[list[dict], int]:
+    clauses: list[str] = []
+    params: list = []
+
+    if owner_filter:
+        of = owner_filter.strip().lstrip("@")
+        clauses.append("(creator_name LIKE ? OR creator_openid = ? OR target_users LIKE ?)")
+        params.extend([f"%{of}%", of, f"%{of}%"])
+
+    st = (status or "all").strip().lower()
+    if st == "plain":
+        clauses.append("status = 'pending' AND remind_at = '' AND repeat_rule = ''")
+    elif st == "overdue":
+        clauses.append("status = 'pending' AND remind_at != '' AND remind_at < ?")
+        params.append(_now_str())
+    elif st in ("pending", "sent", "done", "cancelled"):
+        clauses.append("status = ?")
+        params.append(st)
+    else:
+        # 默认查询排除已软删除(cancelled)的记录
+        clauses.append("status != 'cancelled'")
+
+    if keyword:
+        kw = f"%{keyword.strip()}%"
+        clauses.append("(content LIKE ? OR code LIKE ? OR target_users LIKE ? OR creator_name LIKE ?)")
+        params.extend([kw, kw, kw, kw])
+
+    if date_from:
+        clauses.append("SUBSTR(CASE WHEN remind_at != '' THEN remind_at ELSE created_at END, 1, 10) >= ?")
+        params.append(date_from[:10])
+    if date_to:
+        clauses.append("SUBSTR(CASE WHEN remind_at != '' THEN remind_at ELSE created_at END, 1, 10) <= ?")
+        params.append(date_to[:10])
+
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    offset = max(0, (page - 1) * page_size)
+    with get_conn(db_path) as conn:
+        total = int(conn.execute(f"SELECT COUNT(*) FROM memos {where}", params).fetchone()[0])
+        rows = conn.execute(
+            f"SELECT * FROM memos {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            (*params, page_size, offset),
+        ).fetchall()
+        return [dict(r) for r in rows], total
+
+
+def get_memo_detail(
+    code: str,
+    *,
+    db_path: Path | None = None,
+) -> dict | None:
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM memos WHERE UPPER(code) = ?", (code.strip().upper(),)).fetchone()
+        return dict(row) if row else None
+
+
+def query_tasks_filtered(
+    *,
+    owner_filter: str = "",
+    keyword: str = "",
+    status: str = "all",
+    date_from: str = "",
+    date_to: str = "",
+    page: int = 1,
+    page_size: int = 5,
+    db_path: Path | None = None,
+) -> tuple[list[dict], int]:
+    clauses: list[str] = []
+    params: list = []
+
+    if owner_filter:
+        of = owner_filter.strip().lstrip("@")
+        clauses.append("(creator_name LIKE ? OR creator_openid = ? OR assignee LIKE ?)")
+        params.extend([f"%{of}%", of, f"%{of}%"])
+
+    st = (status or "all").strip()
+    if st in ("open", "未完成", "未闭环"):
+        placeholders = ",".join("?" for _ in OPEN_STATUSES)
+        clauses.append(f"status IN ({placeholders})")
+        params.extend(OPEN_STATUSES)
+    elif st in ("overdue", "已逾期", "逾期"):
+        placeholders = ",".join("?" for _ in OPEN_STATUSES)
+        clauses.append(f"status IN ({placeholders}) AND due_date != '' AND SUBSTR(due_date, 1, 10) < ?")
+        params.extend([*OPEN_STATUSES, datetime.now().strftime("%Y-%m-%d")])
+    elif st in (*VALID_STATUSES, "已删除"):
+        clauses.append("status = ?")
+        params.append(st)
+    else:
+        # 默认查询排除已软删除的记录
+        clauses.append("status != '已删除'")
+
+    if keyword:
+        kw = f"%{keyword.strip()}%"
+        clauses.append("(title LIKE ? OR description LIKE ? OR code LIKE ? OR assignee LIKE ? OR creator_name LIKE ?)")
+        params.extend([kw, kw, kw, kw, kw])
+
+    if date_from:
+        clauses.append("SUBSTR(CASE WHEN due_date != '' THEN due_date ELSE created_at END, 1, 10) >= ?")
+        params.append(date_from[:10])
+    if date_to:
+        clauses.append("SUBSTR(CASE WHEN due_date != '' THEN due_date ELSE created_at END, 1, 10) <= ?")
+        params.append(date_to[:10])
+
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    offset = max(0, (page - 1) * page_size)
+    with get_conn(db_path) as conn:
+        total = int(conn.execute(f"SELECT COUNT(*) FROM tasks {where}", params).fetchone()[0])
+        rows = conn.execute(
+            f"SELECT * FROM tasks {where} ORDER BY CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 ELSE 2 END, id DESC LIMIT ? OFFSET ?",
+            (*params, page_size, offset),
+        ).fetchall()
+        return [dict(r) for r in rows], total
+
+
+def get_task_detail(
+    code: str,
+    *,
+    db_path: Path | None = None,
+) -> dict | None:
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM tasks WHERE UPPER(code) = ?", (code.strip().upper(),)).fetchone()
+        return dict(row) if row else None
+
+
+def query_announcements_filtered(
+    *,
+    keyword: str = "",
+    status: str = "active",
+    date_from: str = "",
+    date_to: str = "",
+    page: int = 1,
+    page_size: int = 5,
+    db_path: Path | None = None,
+) -> tuple[list[dict], int]:
+    clauses: list[str] = []
+    params: list = []
+    if status == "active":
+        clauses.append("active = 1")
+    elif status == "inactive":
+        clauses.append("active = 0")
+    if keyword:
+        kw = f"%{keyword.strip()}%"
+        clauses.append("(title LIKE ? OR content LIKE ?)")
+        params.extend([kw, kw])
+    if date_from:
+        clauses.append("SUBSTR(created_at, 1, 10) >= ?")
+        params.append(date_from[:10])
+    if date_to:
+        clauses.append("SUBSTR(created_at, 1, 10) <= ?")
+        params.append(date_to[:10])
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    offset = max(0, (page - 1) * page_size)
+    with get_conn(db_path) as conn:
+        total = int(conn.execute(f"SELECT COUNT(*) FROM announcements {where}", params).fetchone()[0])
+        rows = conn.execute(
+            f"SELECT * FROM announcements {where} ORDER BY is_pinned DESC, id DESC LIMIT ? OFFSET ?",
+            (*params, page_size, offset),
+        ).fetchall()
+        return [dict(r) for r in rows], total
+
+
+def query_tracker_items_filtered(
+    *,
+    kind: str = "lock",
+    group_id: str = "",
+    keyword: str = "",
+    status: str = "all",
+    date_from: str = "",
+    date_to: str = "",
+    page: int = 1,
+    page_size: int = 5,
+    db_path: Path | None = None,
+) -> tuple[list[dict], int]:
+    clauses: list[str] = ["kind = ?"]
+    params: list = [kind]
+    if group_id:
+        clauses.append("(group_id = ? OR group_id = '')")
+        params.append(group_id)
+    if status and status != "all":
+        clauses.append("status = ?")
+        params.append(status)
+    if keyword:
+        kw = f"%{keyword.strip()}%"
+        clauses.append("(title LIKE ? OR code LIKE ? OR owner LIKE ? OR meta_json LIKE ?)")
+        params.extend([kw, kw, kw, kw])
+    if date_from:
+        clauses.append("SUBSTR(created_at, 1, 10) >= ?")
+        params.append(date_from[:10])
+    if date_to:
+        clauses.append("SUBSTR(created_at, 1, 10) <= ?")
+        params.append(date_to[:10])
+    where = f"WHERE {' AND '.join(clauses)}"
+    offset = max(0, (page - 1) * page_size)
+    with get_conn(db_path) as conn:
+        total = int(conn.execute(f"SELECT COUNT(*) FROM tracker_items {where}", params).fetchone()[0])
+        rows = conn.execute(
+            f"SELECT * FROM tracker_items {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            (*params, page_size, offset),
+        ).fetchall()
+        return [dict(r) for r in rows], total
+
+
+def query_memories_filtered(
+    *,
+    group_id: str = "",
+    category: str = "",
+    keyword: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    page: int = 1,
+    page_size: int = 5,
+    db_path: Path | None = None,
+) -> tuple[list[dict], int]:
+    clauses: list[str] = []
+    params: list = []
+    if group_id:
+        clauses.append("(group_id = ? OR group_id = '')")
+        params.append(group_id)
+    if category:
+        clauses.append("category = ?")
+        params.append(category)
+    if keyword:
+        kw = f"%{keyword.strip()}%"
+        clauses.append("(title LIKE ? OR content LIKE ?)")
+        params.extend([kw, kw])
+    if date_from:
+        clauses.append("SUBSTR(updated_at, 1, 10) >= ?")
+        params.append(date_from[:10])
+    if date_to:
+        clauses.append("SUBSTR(updated_at, 1, 10) <= ?")
+        params.append(date_to[:10])
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    offset = max(0, (page - 1) * page_size)
+    with get_conn(db_path) as conn:
+        total = int(conn.execute(f"SELECT COUNT(*) FROM group_memories {where}", params).fetchone()[0])
+        rows = conn.execute(
+            f"SELECT * FROM group_memories {where} ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+            (*params, page_size, offset),
+        ).fetchall()
+        return [dict(r) for r in rows], total

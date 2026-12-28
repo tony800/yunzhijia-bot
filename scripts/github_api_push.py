@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -39,14 +40,20 @@ def _gh_request(method: str, url: str, token: str, payload: dict | None = None) 
     if payload is not None:
         headers["Content-Type"] = "application/json"
         data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            body = resp.read()
-            return json.loads(body.decode("utf-8")) if body else {}
-    except urllib.error.HTTPError as exc:
-        err = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"GitHub API HTTP {exc.code} {method} {url}: {err[:400]}") from exc
+    for attempt in range(3):
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = resp.read()
+                return json.loads(body.decode("utf-8")) if body else {}
+        except urllib.error.HTTPError as exc:
+            err = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"GitHub API HTTP {exc.code} {method} {url}: {err[:400]}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt < 2:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            raise RuntimeError(f"GitHub API 网络异常 {method} {url}: {exc}") from exc
 
 
 def collect_files(root: Path) -> list[tuple[str, bytes]]:

@@ -40,25 +40,33 @@ def handle_with_secretary_agent(
         return "尚未配置公司大模型 API（LLM_BASE_URL/LLM_API_KEY/LLM_MODEL），且未检索到直接匹配的本地记忆或知识条目。"
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S (%A)")
-    session_key = f"{group_id}:{operator_openid or operator_name}"
+    session_key = f"grp:{group_id}" if group_id else f"dm:{operator_openid or operator_name or 'anon'}"
     history = db.get_session_messages(session_key)
+    refs, _ = db.get_query_refs(session_key)
+    refs_hint = f"\n当前群内最近一次查询序号列表：{json.dumps(refs, ensure_ascii=False)}" if refs else ""
 
     system_prompt = (
         f"你是研发群（包含领导、产品、开发、测试）的【AI 研发秘书】。\n"
         f"当前时间：{now_str}\n"
-        f"当前提问人：{operator_name or operator_openid}\n\n"
+        f"当前提问人：{operator_name or operator_openid}{refs_hint}\n\n"
         "你的工作准则：\n"
-        "1. 像真人秘书一样主动把事办妥：遇到模糊请求（如约会议但未定房间/时间）先调用工具查现状再追问确认；遇到复合请求可连续调用多个工具一次办完。\n"
-        "2. 回答业务/技术问题时，必须先调用 search_knowledge，严格依据检索结果作答并附上出处路径；查不到就直说未覆盖，绝不编造。\n"
-        "3. 群内所有人均可编辑或取消公共任务与备忘；创建带截止时间的任务时，系统会自动生成到点提醒。\n"
-        "4. 表达简洁清晰、适配云之家群聊阅读：对进展汇总类问题结论先行、条理分明（不做个人绩效排名）；回复正文不要自己加 @提问人 前缀，系统会自动添加。"
+        "1. 多轮接力与新任务识别：群内多轮上下文为全群共享（不同成员可以接着上一条消息回复）。"
+        "请先判断当前发言是【接续上一轮未完成的任务/澄清/序号引用】还是【全新的独立任务】：\n"
+        "   - 若是全新任务（如新发起一个无关的查知识、约新会议、记新任务等），请忽略上一轮未竟话题直接按新任务处理；\n"
+        "   - 若是接续上一轮（如补充时间/地点/参会人、确认选项、回复第N条），请结合上一轮上下文继续执行。\n"
+        "2. 像真人秘书一样主动把事办妥：遇到模糊请求（如约会议但未定房间/时间）先调用工具查现状再追问确认；遇到复合请求可连续调用多个工具一次办完。\n"
+        "3. 回答业务/技术问题时，必须先调用 search_knowledge，严格依据检索结果作答并附上出处路径；查不到就直说未覆盖，绝不编造。\n"
+        "4. 备忘录与待办全群共享（无本人权限隔离），默认可查全部人的记录，也支持按人筛选；群内所有人均可编辑或删除（删除前需确认）；创建带截止时间的任务时，系统会自动生成到点提醒。\n"
+        "5. 会议与会议室：云之家无“查询空闲会议室”接口，找可用会议室时需如实说明不能保证绝对空闲并检查发起人时段重叠；创建/改/删会议时若缺关键参数、参会人重名或未给会议ID，只问一个澄清问题且绝不擅自改订或编造 oid。\n"
+        "6. 表达简洁清晰、适配云之家群聊阅读：对进展汇总类问题结论先行、条理分明（不做个人绩效排名）；回复正文不要自己加 @提问人 前缀，且不要使用任何 emoji 角标装饰。"
     )
 
-    messages: list[dict] = [{"role": "system", "content": system_prompt}, *history, {"role": "user", "content": user_text}]
-    client = OpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=settings.llm_timeout)
+    tagged_user_text = f"[{operator_name or operator_openid}] {user_text}"
+    messages: list[dict] = [{"role": "system", "content": system_prompt}, *history, {"role": "user", "content": tagged_user_text}]
 
     final_reply = ""
     try:
+        client = OpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=settings.llm_timeout)
         for _ in range(MAX_TOOL_ROUNDS):
             resp = client.chat.completions.create(
                 model=settings.llm_model,
@@ -107,7 +115,6 @@ def handle_with_secretary_agent(
         logger.exception("AI 秘书引擎调用异常: %s", exc)
         return kb_service.answer_with_kb(user_text)
 
-    # 持久化简化版多轮历史（仅保留 user / assistant 文本轮次，避免 tool_call 过长）
-    new_history = [*history, {"role": "user", "content": user_text}, {"role": "assistant", "content": final_reply}]
-    db.save_session_messages(session_key, new_history)
+    # 线程安全追加本轮对话（防止群内并发消息互相覆盖历史）
+    db.append_session_turn(session_key, tagged_user_text, final_reply)
     return final_reply

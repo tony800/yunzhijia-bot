@@ -79,8 +79,10 @@ async def yunzhijia_callback(
     content = str(payload.get("content") or "").strip()
     operator_openid = str(payload.get("operatorOpenid") or "")
     operator_name = str(payload.get("operatorName") or "")
+    robot_name = str(payload.get("robotName") or "")
 
-    # 静默旁听记录（用于群聊总结、会议纪要提取）
+    # 静默旁听记录（用于群聊总结、会议纪要提取）及群成员姓名->oid 映射沉淀
+    db.upsert_user_oid(operator_openid, operator_name)
     db.append_chat_message(group_id=robot_id, sender_name=operator_name or operator_openid, content=content)
 
     # L1 快通道（<50ms 同步返回）
@@ -89,8 +91,11 @@ async def yunzhijia_callback(
         operator_openid=operator_openid,
         operator_name=operator_name,
         group_id=robot_id,
+        robot_name=robot_name,
     )
     if fast_reply is not None:
+        skey = f"grp:{robot_id}" if robot_id else f"dm:{operator_openid or operator_name or 'anon'}"
+        db.append_session_turn(skey, f"[{operator_name or operator_openid}] {content}", fast_reply[:240])
         return build_sync_reply(fast_reply, success=True)
 
     # L2 AI 研发秘书（多轮 + Tool Calling 多步编排 + 知识库联合检索）

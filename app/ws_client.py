@@ -83,10 +83,12 @@ def _handle_business_message(msg: dict[str, Any]) -> None:
         return
 
     robot_id = str(msg.get("robotId") or "")
+    robot_name = str(msg.get("robotName") or "")
     content = str(msg.get("content") or "").strip()
     operator_openid = str(msg.get("operatorOpenid") or "")
     operator_name = str(msg.get("operatorName") or "")
 
+    db.upsert_user_oid(operator_openid, operator_name)
     db.append_chat_message(group_id=robot_id, sender_name=operator_name or operator_openid, content=content)
 
     fast_reply = try_handle_fast_command(
@@ -94,8 +96,11 @@ def _handle_business_message(msg: dict[str, Any]) -> None:
         operator_openid=operator_openid,
         operator_name=operator_name,
         group_id=robot_id,
+        robot_name=robot_name,
     )
     if fast_reply is not None:
+        skey = f"grp:{robot_id}" if robot_id else f"dm:{operator_openid or operator_name or 'anon'}"
+        db.append_session_turn(skey, f"[{operator_name or operator_openid}] {content}", fast_reply[:240])
         push_webhook_message(format_at_reply(operator_name, fast_reply))
         return
 

@@ -7,7 +7,7 @@ from datetime import datetime
 from openai import OpenAI
 
 from app import db
-from app.commands import format_repeat_rule
+from app.nlp_time import format_repeat_rule
 from app.config import settings
 
 logger = logging.getLogger("yunzhijia_bot")
@@ -81,7 +81,7 @@ def maybe_handle_natural_action(
             due_date=data.get("due_date") or "",
             group_id=group_id,
         )
-        return f"✅ 已登记 [{row['code']}] {row['title']}（负责人：{row['assignee'] or '待认领'}，状态：{row['status']}）"
+        return f"已登记 [{row['code']}] {row['title']}（负责人：{row['assignee'] or '待认领'}，状态：{row['status']}）"
 
     if action == "update_task" and data.get("code"):
         row = db.update_task(
@@ -92,7 +92,7 @@ def maybe_handle_natural_action(
             priority=data.get("priority") or None,
         )
         if row:
-            return f"🔄 已更新 [{row['code']}] {row['title']}（状态：{row['status']}，负责人：{row['assignee'] or '待认领'}）"
+            return f"已更新 [{row['code']}] {row['title']}（状态：{row['status']}，负责人：{row['assignee'] or '待认领'}）"
 
     if action == "create_memo":
         row = db.create_memo(
@@ -105,7 +105,7 @@ def maybe_handle_natural_action(
             group_id=group_id,
         )
         when = format_repeat_rule(row["repeat_rule"]) or row["remind_at"] or "无定时"
-        return f"📝 已记录备忘 [{row['code']}] {row['content']}（⏰ {when}）"
+        return f"已记录备忘 [{row['code']}] {row['content']}（定时：{when}）"
 
     if action == "update_memo" and data.get("code"):
         row = db.update_memo(
@@ -117,11 +117,11 @@ def maybe_handle_natural_action(
         )
         if row:
             when = format_repeat_rule(row["repeat_rule"]) or row["remind_at"]
-            return f"⏰ 已更新 [{row['code']}] 提醒时间：{when}"
+            return f"已更新 [{row['code']}] 提醒时间：{when}"
 
     if action == "cancel_memo" and data.get("code"):
         row = db.update_memo(data["code"], status="cancelled")
         if row:
-            return f"🗑️ 已取消备忘 [{row['code']}] {row['content']}"
+            return f"已取消备忘 [{row['code']}] {row['content']}"
 
     return None

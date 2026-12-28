@@ -6,7 +6,8 @@ from datetime import datetime
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from app import db
-from app.commands import format_daily_reminder, format_repeat_rule
+from app.commands import format_daily_reminder
+from app.nlp_time import format_repeat_rule
 from app.config import settings
 from app.yunzhijia import push_webhook_message
 
@@ -27,7 +28,7 @@ def run_announcement_tick() -> None:
     now_hm = datetime.now().strftime("%H:%M")
     for ann in db.list_announcements(only_active=True, limit=20):
         if ann["remind_time"] == now_hm:
-            push_webhook_message(f"📢 【定时群公告 #{ann['id']}】\n{ann['content']}")
+            push_webhook_message(f"【定时群公告 #{ann['id']}】\n{ann['content']}")
 
 
 def run_memo_tick(now_dt: datetime | None = None) -> int:
@@ -37,7 +38,7 @@ def run_memo_tick(now_dt: datetime | None = None) -> int:
     for item in due_items:
         who = item["target_users"] or (f"@{item['creator_name']}" if item["creator_name"] else "")
         when = format_repeat_rule(item["repeat_rule"]) or item["remind_at"]
-        msg = f"⏰ 【到点提醒 [{item['code']}]】{who}\n{item['content']}\n（定时：{when}）"
+        msg = f"【到点提醒 [{item['code']}]】{who}\n{item['content']}\n（定时：{when}）"
         push_webhook_message(msg)
         db.mark_memo_sent(item["id"], is_recurring=bool(item["repeat_rule"]))
         triggered += 1

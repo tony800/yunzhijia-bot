@@ -153,14 +153,15 @@ def run_tests() -> None:
             assert "已释放" in r_lock3.json()["content"]
             print("[PASS] 6. 共享环境占用锁与冲突拦截通过")
 
-            # 7. 会议室预订工具（含会前10分钟自动提醒）
+            # 7. 云之家会议工具入口连通性与未配置提示校验
             mtg_res = tools.execute_tool(
                 "manage_meeting_room",
-                {"action": "book", "room_name": "301会议室", "date": "2026-12-30", "start_time": "14:00", "end_time": "15:00", "topic": "抹零方案对齐"},
+                {"action": "list_rooms"},
+                operator_openid="u1",
                 operator_name="张三",
             )
-            assert "MTG-" in mtg_res and "会前10分钟提醒" in mtg_res
-            print("[PASS] 7. 会议室预订与会前自动提醒通过")
+            assert ("YUNZHIJIA_EID" in mtg_res or "会议室" in mtg_res), mtg_res
+            print("[PASS] 7. 云之家会议工具入口校验通过")
 
             # 8. 群记忆体写入与检索 + 主知识库检索
             client.post(
